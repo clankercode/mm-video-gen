@@ -5,9 +5,10 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -66,25 +67,25 @@ Usage:
   mm-video-gen logs
 
 Environment:
-  MINIMAX_API_KEY        MiniMax API key
+  MINIMAX_API_KEY        MiniMax API key (also written to ~/.config/mm-video-gen/environment for systemd)
   MM_VIDEO_GEN_SOCKET    Unix socket path (default: ~/.local/share/mm-video-gen/mm-video-gen.sock)
 `)
 }
 
-func send(req map[string]interface{}) map[string]interface{} {
-	socketPath := os.Getenv("MM_VIDEO_GEN_SOCKET")
-	if socketPath == "" {
-		socketPath = os.ExpandEnv("$HOME/.local/share/mm-video-gen/mm-video-gen.sock")
-	}
-
+func send(socketPath string, req map[string]interface{}) map[string]interface{} {
 	conn, err := net.DialTimeout("unix", socketPath, 5*time.Second)
 	if err != nil {
 		log.Fatalf("connect to daemon: %v", err)
 	}
 	defer conn.Close()
 
-	data, _ := json.Marshal(req)
-	conn.Write(append(data, '\n'))
+	data, err := json.Marshal(req)
+	if err != nil {
+		log.Fatalf("marshal request: %v", err)
+	}
+	if _, err := conn.Write(append(data, '\n')); err != nil {
+		log.Fatalf("write request: %v", err)
+	}
 
 	resp := make([]byte, 65536)
 	n, err := conn.Read(resp)
@@ -97,6 +98,45 @@ func send(req map[string]interface{}) map[string]interface{} {
 		log.Fatalf("parse response: %v", err)
 	}
 	return out
+}
+
+func shortJobID(id string, maxLen int) string {
+	if len(id) <= maxLen {
+		return id
+	}
+	return id[:maxLen]
+}
+
+func writeDaemonEnvFile(apiKey string) error {
+	dir := filepath.Join(os.Getenv("HOME"), ".config", "mm-video-gen")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("mkdir: %w", err)
+	}
+	path := filepath.Join(dir, "environment")
+	line := "MINIMAX_API_KEY=" + quoteForSystemdEnv(apiKey) + "\n"
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(line), 0600); err != nil {
+		return fmt.Errorf("write temp env: %w", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("rename env file: %w", err)
+	}
+	return nil
+}
+
+func quoteForSystemdEnv(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '"' || c == '\\' {
+			b.WriteByte('\\')
+		}
+		b.WriteByte(c)
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 func doQueue(args []string, socketPath string) {
@@ -119,7 +159,7 @@ func doQueue(args []string, socketPath string) {
 		model = "MiniMax-Hailuo-2.3-Fast"
 	}
 
-	resp := send(map[string]interface{}{
+	resp := send(socketPath, map[string]interface{}{
 		"cmd":          "enqueue",
 		"prompt":       prompt,
 		"symlink_path": symlinkPath,
@@ -138,7 +178,7 @@ func doStatus(args []string, socketPath string) {
 		log.Fatal("usage: mm-video-gen status {job_id}")
 	}
 
-	resp := send(map[string]interface{}{
+	resp := send(socketPath, map[string]interface{}{
 		"cmd":    "status",
 		"job_id": args[0],
 	})
@@ -168,7 +208,7 @@ func doList(args []string, socketPath string) {
 		filter = args[0]
 	}
 
-	resp := send(map[string]interface{}{
+	resp := send(socketPath, map[string]interface{}{
 		"cmd":    "list",
 		"filter": filter,
 	})
@@ -185,7 +225,7 @@ func doList(args []string, socketPath string) {
 		status, _ := jm["status"].(string)
 		model, _ := jm["model"].(string)
 		symlink, _ := jm["symlink_path"].(string)
-		fmt.Printf("  %s  %-12s  %-30s  %s\n", jobID[:16], status, model, symlink)
+		fmt.Printf("  %s  %-12s  %-30s  %s\n", shortJobID(jobID, 16), status, model, symlink)
 	}
 }
 
@@ -194,7 +234,7 @@ func doWait(args []string, socketPath string) {
 		log.Fatal("usage: mm-video-gen wait {job_id}")
 	}
 
-	resp := send(map[string]interface{}{
+	resp := send(socketPath, map[string]interface{}{
 		"cmd":    "wait",
 		"job_id": args[0],
 	})
@@ -213,7 +253,7 @@ func doCancel(args []string, socketPath string) {
 		log.Fatal("usage: mm-video-gen cancel {job_id}")
 	}
 
-	resp := send(map[string]interface{}{
+	resp := send(socketPath, map[string]interface{}{
 		"cmd":    "cancel",
 		"job_id": args[0],
 	})
@@ -237,22 +277,26 @@ func doDaemon(args []string) {
 		if apiKey == "" {
 			log.Fatal("MINIMAX_API_KEY is required")
 		}
-		unit := fmt.Sprintf("mm-video-gen@%s", url.QueryEscape(apiKey))
-		c := exec.Command("systemctl", "--user", sub, unit)
+		if err := writeDaemonEnvFile(apiKey); err != nil {
+			log.Fatalf("write systemd env file: %v", err)
+		}
+		c := exec.Command("systemctl", "--user", sub, "mm-video-gen")
 		c.Stdout = os.Stdout
 		c.Stderr = os.Stderr
-		c.Run()
-		fmt.Printf("Daemon %s via systemd unit: %s\n", sub, unit)
+		if err := c.Run(); err != nil {
+			log.Fatalf("systemctl: %v", err)
+		}
+		fmt.Printf("Daemon %s (user unit mm-video-gen; env in ~/.config/mm-video-gen/environment)\n", sub)
 	case "stop":
 		c := exec.Command("systemctl", "--user", "stop", "mm-video-gen")
 		c.Stdout = os.Stdout
 		c.Stderr = os.Stderr
-		c.Run()
+		_ = c.Run()
 	case "status":
 		c := exec.Command("systemctl", "--user", "status", "mm-video-gen")
 		c.Stdout = os.Stdout
 		c.Stderr = os.Stderr
-		c.Run()
+		_ = c.Run()
 	default:
 		log.Fatalf("unknown daemon subcommand: %s", sub)
 	}
@@ -262,5 +306,5 @@ func doLogs() {
 	c := exec.Command("journalctl", "--user", "-u", "mm-video-gen", "-f", "--no-pager", "-n", "50")
 	c.Stdout = os.Stdout
 	c.Stderr = os.Stderr
-	c.Run()
+	_ = c.Run()
 }

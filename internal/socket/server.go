@@ -7,7 +7,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sync"
 )
 
 type Handler func(req map[string]interface{}) map[string]interface{}
@@ -15,7 +14,6 @@ type Handler func(req map[string]interface{}) map[string]interface{}
 type Server struct {
 	ln      net.Listener
 	handler Handler
-	mu      sync.Mutex
 	done    chan struct{}
 }
 
@@ -77,7 +75,7 @@ func (s *Server) writeResp(conn net.Conn, resp map[string]interface{}) {
 	if err != nil {
 		return
 	}
-	conn.Write(append(data, '\n'))
+	_, _ = conn.Write(append(data, '\n'))
 }
 
 func (s *Server) Close() error {

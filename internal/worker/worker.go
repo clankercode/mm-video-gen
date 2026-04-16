@@ -16,10 +16,7 @@ import (
 	"github.com/art-experiments/mm-video-gen/internal/db"
 )
 
-const (
-	PollInterval   = 10 * time.Second
-	InterCallSleep = 12 * time.Second
-)
+const InterCallSleep = 12 * time.Second
 
 type Worker struct {
 	client *api.Client
@@ -72,8 +69,14 @@ func (w *Worker) processJob(ctx context.Context, job *db.Job) {
 	switch job.Status {
 	case db.StatusPending:
 		w.submitJob(ctx, job)
-	case db.StatusQueueing, db.StatusProcessing:
+	case db.StatusQueueing:
 		w.pollJob(ctx, job)
+	case db.StatusProcessing:
+		if job.FileID != "" {
+			w.downloadAndSymlink(ctx, job, job.FileID)
+		} else {
+			w.pollJob(ctx, job)
+		}
 	}
 }
 
@@ -96,6 +99,9 @@ func (w *Worker) submitJob(ctx context.Context, job *db.Job) {
 	})
 	if err != nil {
 		log.Printf("create video job %s: %v", job.TaskID, err)
+		if revertErr := w.db.UpdateJobStatus(job.TaskID, db.StatusPending); revertErr != nil {
+			log.Printf("revert job %s to pending: %v", job.TaskID, revertErr)
+		}
 		if strings.Contains(err.Error(), "1008") || strings.Contains(err.Error(), "insufficient balance") {
 			log.Printf("quota exhausted, pausing queue")
 		}
@@ -109,6 +115,18 @@ func (w *Worker) submitJob(ctx context.Context, job *db.Job) {
 		return
 	}
 
+	if resp.TaskID == "" {
+		log.Printf("create video job %s: empty task_id in response", job.TaskID)
+		w.db.UpdateJobFailed(job.TaskID, "create succeeded but task_id was empty")
+		return
+	}
+
+	if err := w.db.UpdateJobMinimaxTaskID(job.TaskID, resp.TaskID); err != nil {
+		log.Printf("store minimax task id for %s: %v", job.TaskID, err)
+		return
+	}
+	job.MinimaxTaskID = resp.TaskID
+
 	w.pollJob(ctx, job)
 	time.Sleep(InterCallSleep)
 }
@@ -119,9 +137,14 @@ func (w *Worker) pollJob(ctx context.Context, job *db.Job) {
 		return
 	}
 
-	resp, err := w.client.QueryVideoGeneration(ctx, job.TaskID)
+	queryID := job.MinimaxTaskID
+	if queryID == "" {
+		queryID = job.TaskID
+	}
+
+	resp, err := w.client.QueryVideoGeneration(ctx, queryID)
 	if err != nil {
-		log.Printf("query job %s: %v", job.TaskID, err)
+		log.Printf("query job %s (minimax %s): %v", job.TaskID, queryID, err)
 		return
 	}
 
@@ -138,10 +161,11 @@ func (w *Worker) pollJob(ctx context.Context, job *db.Job) {
 			w.db.UpdateJobFailed(job.TaskID, "success but no file_id returned")
 			return
 		}
-		if err := w.db.UpdateJobSuccess(job.TaskID, resp.FileID, resp.VideoWidth, resp.VideoHeight); err != nil {
-			log.Printf("update job success %s: %v", job.TaskID, err)
+		if err := w.db.UpdateJobFileReady(job.TaskID, resp.FileID, resp.VideoWidth, resp.VideoHeight); err != nil {
+			log.Printf("update job file metadata %s: %v", job.TaskID, err)
 			return
 		}
+		job.FileID = resp.FileID
 		w.downloadAndSymlink(ctx, job, resp.FileID)
 	case api.StatusFail:
 		w.db.UpdateJobFailed(job.TaskID, "video generation failed")
@@ -158,6 +182,7 @@ func (w *Worker) downloadAndSymlink(ctx context.Context, job *db.Job, fileID str
 	fid, err := strconv.ParseInt(fileID, 10, 64)
 	if err != nil {
 		log.Printf("parse file_id %s: %v", fileID, err)
+		w.db.UpdateJobFailed(job.TaskID, fmt.Sprintf("invalid file_id: %v", err))
 		return
 	}
 
@@ -177,7 +202,7 @@ func (w *Worker) downloadAndSymlink(ctx context.Context, job *db.Job, fileID str
 	videoPath := filepath.Join(videoDir, job.TaskID+".mp4")
 
 	if dlResp.File.DownloadURL != "" {
-		if err := w.downloadFile(dlResp.File.DownloadURL, videoPath); err != nil {
+		if err := w.downloadFile(ctx, dlResp.File.DownloadURL, videoPath); err != nil {
 			log.Printf("download video %s: %v", dlResp.File.DownloadURL, err)
 			return
 		}
@@ -188,27 +213,37 @@ func (w *Worker) downloadAndSymlink(ctx context.Context, job *db.Job, fileID str
 		return
 	}
 
+	if err := w.db.UpdateJobMarkCompleted(job.TaskID); err != nil {
+		log.Printf("mark job completed %s: %v", job.TaskID, err)
+		return
+	}
+
 	log.Printf("job %s completed: %s -> %s", job.TaskID, videoPath, job.SymlinkPath)
 }
 
-func (w *Worker) downloadFile(url, dest string) error {
-	req, err := os.Create(dest)
+func (w *Worker) downloadFile(ctx context.Context, urlStr, dest string) error {
+	f, err := os.Create(dest)
 	if err != nil {
 		return fmt.Errorf("create file: %w", err)
 	}
-	defer req.Close()
+	defer f.Close()
 
-	resp, err := http.Get(url) // TODO: use ctx
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
+	if err != nil {
+		return fmt.Errorf("build request: %w", err)
+	}
+
+	resp, err := w.client.HTTPClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("GET: %w", err)
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != 200 {
+	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 
-	_, err = io.Copy(req, resp.Body)
+	_, err = io.Copy(f, resp.Body)
 	return err
 }
 

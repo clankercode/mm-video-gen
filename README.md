@@ -8,11 +8,13 @@ MiniMax Hailuo video generation queue manager. A host-resident daemon manages a 
 # Build
 make build
 
-# Install daemon binary
+# Install binaries + systemd user unit
+export MINIMAX_API_KEY='your_key_here'
 make install
 
-# Enable systemd unit (replace with your API key)
-systemctl --user enable --now 'mm-video-gen@your_api_key_here'
+# Start daemon (writes ~/.config/mm-video-gen/environment for systemd) and enable on login
+mm-video-gen daemon start
+systemctl --user enable mm-video-gen
 
 # Queue a video
 mm-video-gen queue "A man walks through a forest [Pan left]" ./output/scene1.mp4
@@ -61,7 +63,7 @@ mm-video-gen logs
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `MINIMAX_API_KEY` | required | MiniMax API key |
+| `MINIMAX_API_KEY` | required | MiniMax API key (daemon reads from env; `mm-video-gen daemon start` also writes `~/.config/mm-video-gen/environment` for the user systemd unit) |
 | `MM_VIDEO_GEN_SOCKET` | `~/.local/share/mm-video-gen/mm-video-gen.sock` | Unix socket path |
 
 ## Docker Integration

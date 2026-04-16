@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -109,7 +108,7 @@ func handleEnqueue(database *db.DB, req map[string]interface{}) map[string]inter
 		return map[string]interface{}{"cmd": "error", "msg": "symlink_path is required"}
 	}
 
-	model := req["model"].(string)
+	model, _ := req["model"].(string)
 	if model == "" {
 		model = string(api.ModelHailuo23Fast)
 	}
@@ -260,9 +259,4 @@ func handleWait(database *db.DB, req map[string]interface{}) map[string]interfac
 			return map[string]interface{}{"cmd": "error", "msg": "timeout waiting for job"}
 		}
 	}
-}
-
-func marshal(v interface{}) string {
-	b, _ := json.Marshal(v)
-	return string(b)
 }

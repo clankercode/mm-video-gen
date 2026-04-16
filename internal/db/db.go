@@ -28,6 +28,9 @@ func Open(dir string) (*DB, error) {
 	if err := db.migrate(); err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
+	if err := db.ensureMinimaxTaskIDColumn(); err != nil {
+		return nil, err
+	}
 	return db, nil
 }
 
@@ -36,6 +39,7 @@ func (db *DB) migrate() error {
 	CREATE TABLE IF NOT EXISTS jobs (
 		id           INTEGER PRIMARY KEY AUTOINCREMENT,
 		task_id      TEXT    UNIQUE NOT NULL,
+		minimax_task_id TEXT,
 		prompt       TEXT    NOT NULL,
 		model        TEXT    NOT NULL,
 		duration     INTEGER NOT NULL DEFAULT 6,
@@ -56,6 +60,21 @@ func (db *DB) migrate() error {
 	`
 	_, err := db.Exec(schema)
 	return err
+}
+
+func (db *DB) ensureMinimaxTaskIDColumn() error {
+	var n int
+	err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('jobs') WHERE name = 'minimax_task_id'`).Scan(&n)
+	if err != nil {
+		return fmt.Errorf("pragma jobs: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := db.Exec(`ALTER TABLE jobs ADD COLUMN minimax_task_id TEXT`); err != nil {
+		return fmt.Errorf("add minimax_task_id: %w", err)
+	}
+	return nil
 }
 
 func (db *DB) InsertJob(job *Job) error {
@@ -81,10 +100,10 @@ func (db *DB) InsertJob(job *Job) error {
 func (db *DB) GetJobByTaskID(taskID string) (*Job, error) {
 	job := &Job{}
 	err := db.QueryRow(
-		`SELECT id, task_id, prompt, model, duration, resolution, symlink_path, status,
-		        file_id, video_width, video_height, error_msg, created_at, updated_at, completed_at, expires_at
+		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, status,
+		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at
 		 FROM jobs WHERE task_id = ?`, taskID,
-	).Scan(&job.ID, &job.TaskID, &job.Prompt, &job.Model, &job.Duration, &job.Resolution, &job.SymlinkPath, &job.Status,
+	).Scan(&job.ID, &job.TaskID, &job.MinimaxTaskID, &job.Prompt, &job.Model, &job.Duration, &job.Resolution, &job.SymlinkPath, &job.Status,
 		&job.FileID, &job.VideoWidth, &job.VideoHeight, &job.ErrorMsg, &job.CreatedAt, &job.UpdatedAt, &job.CompletedAt, &job.ExpiresAt,
 	)
 	if err == sql.ErrNoRows {
@@ -99,10 +118,10 @@ func (db *DB) GetJobByTaskID(taskID string) (*Job, error) {
 func (db *DB) GetJobByID(id int64) (*Job, error) {
 	job := &Job{}
 	err := db.QueryRow(
-		`SELECT id, task_id, prompt, model, duration, resolution, symlink_path, status,
-		        file_id, video_width, video_height, error_msg, created_at, updated_at, completed_at, expires_at
+		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, status,
+		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at
 		 FROM jobs WHERE id = ?`, id,
-	).Scan(&job.ID, &job.TaskID, &job.Prompt, &job.Model, &job.Duration, &job.Resolution, &job.SymlinkPath, &job.Status,
+	).Scan(&job.ID, &job.TaskID, &job.MinimaxTaskID, &job.Prompt, &job.Model, &job.Duration, &job.Resolution, &job.SymlinkPath, &job.Status,
 		&job.FileID, &job.VideoWidth, &job.VideoHeight, &job.ErrorMsg, &job.CreatedAt, &job.UpdatedAt, &job.CompletedAt, &job.ExpiresAt,
 	)
 	if err == sql.ErrNoRows {
@@ -122,11 +141,27 @@ func (db *DB) UpdateJobStatus(taskID string, status JobStatus) error {
 	return err
 }
 
-func (db *DB) UpdateJobSuccess(taskID string, fileID string, width, height int) error {
+func (db *DB) UpdateJobMinimaxTaskID(clientTaskID, minimaxTaskID string) error {
+	_, err := db.Exec(
+		`UPDATE jobs SET minimax_task_id = ?, updated_at = ? WHERE task_id = ?`,
+		minimaxTaskID, time.Now().UTC(), clientTaskID,
+	)
+	return err
+}
+
+func (db *DB) UpdateJobFileReady(clientTaskID, fileID string, width, height int) error {
+	_, err := db.Exec(
+		`UPDATE jobs SET file_id = ?, video_width = ?, video_height = ?, updated_at = ? WHERE task_id = ?`,
+		fileID, width, height, time.Now().UTC(), clientTaskID,
+	)
+	return err
+}
+
+func (db *DB) UpdateJobMarkCompleted(clientTaskID string) error {
 	now := time.Now().UTC()
 	_, err := db.Exec(
-		`UPDATE jobs SET status = ?, file_id = ?, video_width = ?, video_height = ?, updated_at = ?, completed_at = ? WHERE task_id = ?`,
-		StatusCompleted, fileID, width, height, now, now, taskID,
+		`UPDATE jobs SET status = ?, updated_at = ?, completed_at = ? WHERE task_id = ?`,
+		StatusCompleted, now, now, clientTaskID,
 	)
 	return err
 }
@@ -149,8 +184,8 @@ func (db *DB) UpdateJobCancelled(taskID string) error {
 
 func (db *DB) GetIncompleteJobs() ([]*Job, error) {
 	rows, err := db.Query(
-		`SELECT id, task_id, prompt, model, duration, resolution, symlink_path, status,
-		        file_id, video_width, video_height, error_msg, created_at, updated_at, completed_at, expires_at
+		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, status,
+		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at
 		 FROM jobs WHERE status IN ('pending', 'queueing', 'processing') ORDER BY created_at ASC`,
 	)
 	if err != nil {
@@ -162,8 +197,8 @@ func (db *DB) GetIncompleteJobs() ([]*Job, error) {
 
 func (db *DB) GetJobsByStatus(status JobStatus) ([]*Job, error) {
 	rows, err := db.Query(
-		`SELECT id, task_id, prompt, model, duration, resolution, symlink_path, status,
-		        file_id, video_width, video_height, error_msg, created_at, updated_at, completed_at, expires_at
+		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, status,
+		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at
 		 FROM jobs WHERE status = ? ORDER BY created_at DESC`, status,
 	)
 	if err != nil {
@@ -175,8 +210,8 @@ func (db *DB) GetJobsByStatus(status JobStatus) ([]*Job, error) {
 
 func (db *DB) GetAllJobs() ([]*Job, error) {
 	rows, err := db.Query(
-		`SELECT id, task_id, prompt, model, duration, resolution, symlink_path, status,
-		        file_id, video_width, video_height, error_msg, created_at, updated_at, completed_at, expires_at
+		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, status,
+		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at
 		 FROM jobs ORDER BY created_at DESC LIMIT 100`,
 	)
 	if err != nil {
@@ -202,7 +237,7 @@ func scanJobs(rows *sql.Rows) ([]*Job, error) {
 	var jobs []*Job
 	for rows.Next() {
 		job := &Job{}
-		err := rows.Scan(&job.ID, &job.TaskID, &job.Prompt, &job.Model, &job.Duration, &job.Resolution, &job.SymlinkPath, &job.Status,
+		err := rows.Scan(&job.ID, &job.TaskID, &job.MinimaxTaskID, &job.Prompt, &job.Model, &job.Duration, &job.Resolution, &job.SymlinkPath, &job.Status,
 			&job.FileID, &job.VideoWidth, &job.VideoHeight, &job.ErrorMsg, &job.CreatedAt, &job.UpdatedAt, &job.CompletedAt, &job.ExpiresAt,
 		)
 		if err != nil {
