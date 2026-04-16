@@ -240,6 +240,30 @@ func (db *DB) UpdateJobWaitingForQuota(taskID string, errorMsg string) error {
 	return err
 }
 
+// UpdateFailedJobToWaitingForQuota moves a terminal failed job back to the quota
+// deferral queue so it can be promoted to pending on the next quota window.
+// Clears provider ids and file metadata so the worker will run a fresh create.
+func (db *DB) UpdateFailedJobToWaitingForQuota(taskID string) error {
+	msg := "moved from failed to waiting_for_quota (manual defer)"
+	res, err := db.Exec(
+		`UPDATE jobs SET status = ?, error_msg = ?, minimax_task_id = NULL, file_id = NULL,
+			video_width = NULL, video_height = NULL, updated_at = ?
+		 WHERE task_id = ? AND status = ?`,
+		StatusWaitingForQuota, msg, time.Now().UTC(), taskID, StatusFailed,
+	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("no failed job with task_id %q", taskID)
+	}
+	return nil
+}
+
 func (db *DB) GetSubmissionCount(model, periodKey string) (int, error) {
 	var n int
 	err := db.QueryRow(
@@ -266,8 +290,8 @@ func (db *DB) IncrementSubmissionCount(model, periodKey string) error {
 
 const metaKeyLastQuotaPeriod = "last_processed_quota_period"
 
-// RunQuotaPeriodMaintenance advances persisted quota-period metadata when the local
-// window (see internal/quota) changes. When crossing into a new window, jobs in
+// RunQuotaPeriodMaintenance advances persisted quota-period metadata when the quota
+// clock window (see internal/quota) changes. When crossing into a new window, jobs in
 // waiting_for_quota are moved back to pending for the worker to retry.
 func (db *DB) RunQuotaPeriodMaintenance(periodKey string) error {
 	tx, err := db.Begin()

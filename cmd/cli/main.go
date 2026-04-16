@@ -51,6 +51,8 @@ func main() {
 		doWait(os.Args[2:], socketPath)
 	case "cancel":
 		doCancel(os.Args[2:], socketPath)
+	case "defer-failed":
+		doDeferFailed(os.Args[2:], socketPath)
 	case "daemon":
 		doDaemon(os.Args[2:])
 	case "logs":
@@ -73,12 +75,14 @@ Usage:
   mm-video-gen list [pending|completed|failed|all]  (pending = not finished, includes waiting_for_quota)
   mm-video-gen wait {job_id}
   mm-video-gen cancel {job_id}
+  mm-video-gen defer-failed {job_id}   (failed → waiting_for_quota; clears provider ids for retry)
   mm-video-gen daemon start|stop|restart|status
   mm-video-gen logs
 
 Environment:
   MINIMAX_API_KEY        MiniMax API key (also written to ~/.config/mm-video-gen/environment for systemd)
   MM_VIDEO_GEN_SOCKET    Unix socket path (default: ~/.local/share/mm-video-gen/mm-video-gen.sock)
+  MM_VIDEO_GEN_QUOTA_TZ  IANA timezone for daily quota windows (default: Australia/Sydney; same instant globally)
 `)
 }
 
@@ -342,6 +346,21 @@ func doWait(args []string, socketPath string) {
 	status, _ := resp["status"].(string)
 	symlink, _ := resp["symlink_path"].(string)
 	fmt.Printf("Job %s: %s (symlink: %s)\n", args[0], status, symlink)
+}
+
+func doDeferFailed(args []string, socketPath string) {
+	if len(args) < 1 {
+		log.Fatal("usage: mm-video-gen defer-failed {job_id}")
+	}
+	resp := send(socketPath, map[string]interface{}{
+		"cmd":    "defer_failed",
+		"job_id": args[0],
+	})
+	if errMsg, ok := resp["msg"].(string); ok {
+		log.Fatalf("error: %s", errMsg)
+	}
+	st, _ := resp["status"].(string)
+	fmt.Printf("deferred %s to %s\n", args[0], st)
 }
 
 func doCancel(args []string, socketPath string) {

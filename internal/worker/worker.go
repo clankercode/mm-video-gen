@@ -101,8 +101,8 @@ func (w *Worker) submitJob(ctx context.Context, job *db.Job) {
 			return
 		}
 		if n >= quota.MaxClipsPerModelPerPeriod {
-			msg := fmt.Sprintf("local daily submission cap (%d/%s window for %s) reached; will retry after next quota window (~1:05 local)",
-				quota.MaxClipsPerModelPerPeriod, periodKey, job.Model)
+			msg := fmt.Sprintf("local daily submission cap (%d/%s window for %s in %s) reached; will retry after next quota window (~01:05 in that zone)",
+				quota.MaxClipsPerModelPerPeriod, periodKey, job.Model, quota.QuotaClockZoneName())
 			if err := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); err != nil {
 				log.Printf("mark job %s waiting_for_quota: %v", job.TaskID, err)
 			}

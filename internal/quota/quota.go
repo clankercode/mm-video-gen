@@ -1,7 +1,9 @@
 package quota
 
 import (
+	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/art-experiments/mm-video-gen/internal/api"
@@ -10,22 +12,69 @@ import (
 // MaxClipsPerModelPerPeriod is the local hard cap per spec for tracked Hailuo 2.3 models.
 const MaxClipsPerModelPerPeriod = 2
 
-// PeriodAnchor returns the start of the current quota window in loc: each window
-// begins at 01:05 local (per submission-priority-and-failure.md).
-func PeriodAnchor(t time.Time) time.Time {
-	loc := t.Location()
-	y, m, d := t.Date()
+// EnvQuotaTZ is the environment variable naming the IANA timezone used for quota
+// window boundaries (MiniMax daily reset tracks a single global window, not each
+// machine's local midnight). Default: Australia/Sydney.
+const EnvQuotaTZ = "MM_VIDEO_GEN_QUOTA_TZ"
+
+var (
+	quotaLocOnce sync.Once
+	quotaLoc     *time.Location
+	quotaLocName string
+)
+
+// QuotaClockLocation returns the timezone used for 01:05 quota window boundaries.
+// It is loaded once from MM_VIDEO_GEN_QUOTA_TZ (default Australia/Sydney).
+func QuotaClockLocation() *time.Location {
+	quotaLocOnce.Do(func() {
+		name := strings.TrimSpace(os.Getenv(EnvQuotaTZ))
+		if name == "" {
+			name = "Australia/Sydney"
+		}
+		loc, err := time.LoadLocation(name)
+		if err != nil {
+			loc, _ = time.LoadLocation("Australia/Sydney")
+			quotaLocName = "Australia/Sydney"
+			if loc == nil {
+				loc = time.UTC
+				quotaLocName = "UTC"
+			}
+		} else {
+			quotaLocName = name
+		}
+		quotaLoc = loc
+	})
+	return quotaLoc
+}
+
+// QuotaClockZoneName returns the effective IANA zone name after env resolution.
+func QuotaClockZoneName() string {
+	_ = QuotaClockLocation()
+	return quotaLocName
+}
+
+// periodAnchorInLocation returns the start of the quota window containing now,
+// when interpreting wall time in loc. Each window begins at 01:05 on the clock in loc.
+func periodAnchorInLocation(now time.Time, loc *time.Location) time.Time {
+	z := now.In(loc)
+	y, m, d := z.Date()
 	todayStart := time.Date(y, m, d, 1, 5, 0, 0, loc)
-	if t.Before(todayStart) {
+	if z.Before(todayStart) {
 		return todayStart.Add(-24 * time.Hour)
 	}
 	return todayStart
 }
 
-// PeriodKey is a stable id for the quota window containing t, using t's location
-// for the 01:05 boundary (call with time.Now() for the host's local zone).
-func PeriodKey(t time.Time) string {
-	return PeriodAnchor(t).Format("2006-01-02")
+// PeriodKey returns a stable YYYY-MM-DD id for the quota window containing now,
+// using the global quota clock (Sydney by default), not the host's local zone.
+func PeriodKey(now time.Time) string {
+	loc := QuotaClockLocation()
+	return periodAnchorInLocation(now, loc).In(loc).Format("2006-01-02")
+}
+
+// PeriodKeyInLocation is like PeriodKey but uses an explicit zone (tests).
+func PeriodKeyInLocation(now time.Time, loc *time.Location) string {
+	return periodAnchorInLocation(now, loc).In(loc).Format("2006-01-02")
 }
 
 // ModelHasDailyCap reports whether the local submission counter applies.

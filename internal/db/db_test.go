@@ -224,3 +224,48 @@ func TestRunQuotaPeriodMaintenancePromotesWaiting(t *testing.T) {
 		t.Fatalf("meta: got %q", meta)
 	}
 }
+
+func TestUpdateFailedJobToWaitingForQuota(t *testing.T) {
+	dir := t.TempDir()
+	database, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	job := &Job{
+		TaskID:      "job-fail-1",
+		Prompt:      "p",
+		Model:       "MiniMax-Hailuo-2.3-Fast",
+		Duration:    6,
+		Resolution:  "768P",
+		SymlinkPath: "/tmp/x.mp4",
+		Status:      StatusFailed,
+		ErrorMsg:    "something broke",
+	}
+	if err := database.InsertJob(job); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.UpdateJobMinimaxTaskID(job.TaskID, "remote-123"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := database.UpdateFailedJobToWaitingForQuota("job-fail-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := database.GetJobByTaskID("job-fail-1")
+	if err != nil || got == nil {
+		t.Fatal(err)
+	}
+	if got.Status != StatusWaitingForQuota {
+		t.Fatalf("status: %s", got.Status)
+	}
+	if got.MinimaxTaskID != "" || got.FileID != "" {
+		t.Fatalf("expected cleared ids, minimax=%q file=%q", got.MinimaxTaskID, got.FileID)
+	}
+
+	if err := database.UpdateFailedJobToWaitingForQuota("job-fail-1"); err == nil {
+		t.Fatal("expected error deferring non-failed job")
+	}
+}

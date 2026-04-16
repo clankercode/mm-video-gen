@@ -13,6 +13,7 @@ import (
 	"github.com/art-experiments/mm-video-gen/internal/api"
 	"github.com/art-experiments/mm-video-gen/internal/db"
 	"github.com/art-experiments/mm-video-gen/internal/images"
+	"github.com/art-experiments/mm-video-gen/internal/quota"
 	"github.com/art-experiments/mm-video-gen/internal/socket"
 	"github.com/art-experiments/mm-video-gen/internal/worker"
 )
@@ -65,7 +66,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("socket server: %v", err)
 	}
-	log.Printf("mm-video-gend starting, socket=%s", socketPath)
+	log.Printf("mm-video-gend starting, socket=%s, quota_clock=%s", socketPath, quota.QuotaClockZoneName())
 
 	go func() {
 		if err := srv.Serve(); err != nil {
@@ -93,6 +94,8 @@ func buildHandler(database *db.DB, client *api.Client) socket.Handler {
 			return handleCancel(database, req)
 		case "wait":
 			return handleWait(database, req)
+		case "defer_failed":
+			return handleDeferFailed(database, req)
 		default:
 			return map[string]interface{}{"cmd": "error", "msg": fmt.Sprintf("unknown cmd: %s", cmd)}
 		}
@@ -209,6 +212,17 @@ func handleList(database *db.DB, req map[string]interface{}) map[string]interfac
 	}
 
 	return map[string]interface{}{"cmd": "list", "jobs": out}
+}
+
+func handleDeferFailed(database *db.DB, req map[string]interface{}) map[string]interface{} {
+	jobID, _ := req["job_id"].(string)
+	if jobID == "" {
+		return map[string]interface{}{"cmd": "error", "msg": "job_id required"}
+	}
+	if err := database.UpdateFailedJobToWaitingForQuota(jobID); err != nil {
+		return map[string]interface{}{"cmd": "error", "msg": err.Error()}
+	}
+	return map[string]interface{}{"cmd": "defer_failed_ok", "job_id": jobID, "status": string(db.StatusWaitingForQuota)}
 }
 
 func handleCancel(database *db.DB, req map[string]interface{}) map[string]interface{} {
