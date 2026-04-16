@@ -17,21 +17,22 @@ const (
 )
 
 type Job struct {
-	ID            int64      `json:"id"`
-	TaskID        string     `json:"task_id"`
-	MinimaxTaskID string     `json:"minimax_task_id,omitempty"`
-	Prompt        string     `json:"prompt"`
-	Model         string     `json:"model"`
-	Duration      int        `json:"duration"`
-	Resolution    string     `json:"resolution"`
-	SymlinkPath   string     `json:"symlink_path"`
-	Status        JobStatus  `json:"status"`
-	FileID        string     `json:"file_id,omitempty"`
-	VideoWidth    int        `json:"video_width,omitempty"`
-	VideoHeight   int        `json:"video_height,omitempty"`
-	ErrorMsg      string     `json:"error_msg,omitempty"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
-	CompletedAt   *time.Time `json:"completed_at,omitempty"`
-	ExpiresAt     time.Time  `json:"expires_at"`
+	ID             int64      `json:"id"`
+	TaskID         string     `json:"task_id"`
+	MinimaxTaskID  string     `json:"minimax_task_id,omitempty"`
+	Prompt         string     `json:"prompt"`
+	Model          string     `json:"model"`
+	Duration       int        `json:"duration"`
+	Resolution     string     `json:"resolution"`
+	SymlinkPath    string     `json:"symlink_path"`
+	FirstFrameWebp []byte     `json:"-"` // lossy WebP for I2V; omitted from list/status JSON
+	Status         JobStatus  `json:"status"`
+	FileID         string     `json:"file_id,omitempty"`
+	VideoWidth     int        `json:"video_width,omitempty"`
+	VideoHeight    int        `json:"video_height,omitempty"`
+	ErrorMsg       string     `json:"error_msg,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
+	CompletedAt    *time.Time `json:"completed_at,omitempty"`
+	ExpiresAt      time.Time  `json:"expires_at"`
 }

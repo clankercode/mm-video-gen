@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"log"
 	"os"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/art-experiments/mm-video-gen/internal/api"
 	"github.com/art-experiments/mm-video-gen/internal/db"
+	"github.com/art-experiments/mm-video-gen/internal/images"
 	"github.com/art-experiments/mm-video-gen/internal/socket"
 	"github.com/art-experiments/mm-video-gen/internal/worker"
 )
@@ -121,6 +123,17 @@ func handleEnqueue(database *db.DB, req map[string]interface{}) map[string]inter
 		Resolution:  "768P",
 		SymlinkPath: symlinkPath,
 		Status:      db.StatusPending,
+	}
+
+	if s, ok := req["first_frame_image_webp_b64"].(string); ok && s != "" {
+		raw, err := base64.StdEncoding.DecodeString(s)
+		if err != nil {
+			return map[string]interface{}{"cmd": "error", "msg": fmt.Sprintf("first_frame_image_webp_b64: %v", err)}
+		}
+		if len(raw) > images.MaxMiniMaxImageBytes {
+			return map[string]interface{}{"cmd": "error", "msg": fmt.Sprintf("first frame image exceeds %d bytes", images.MaxMiniMaxImageBytes)}
+		}
+		job.FirstFrameWebp = raw
 	}
 
 	if err := database.InsertJob(job); err != nil {

@@ -16,8 +16,12 @@ make install
 mm-video-gen daemon start
 systemctl --user enable mm-video-gen
 
-# Queue a video
+# Queue a video (text-to-video)
 mm-video-gen queue "A man walks through a forest [Pan left]" ./output/scene1.mp4
+
+# Image-to-video (CLI loads the image, stores WebP in SQLite, sends data URL to MiniMax)
+mm-video-gen queue --image ./frame.png "A man walks" ./output/scene1.mp4
+mm-video-gen queue --image https://example.com/frame.jpg "A man walks" ./output/scene1.mp4
 
 # Check status
 mm-video-gen status <job_id>
@@ -32,7 +36,7 @@ mm-video-gen wait <job_id>
 ## Architecture
 
 - **Daemon** (`mm-video-gend`): runs on host, manages SQLite queue, polls MiniMax API, downloads videos, creates symlinks
-- **CLI** (`mm-video-gen`): thin client that speaks JSON over Unix socket to daemon
+- **CLI** (`mm-video-gen`): thin client that speaks JSON over Unix socket to daemon; optional `--image` for I2V (first frame is normalized to WebP in the DB, then sent as a data URL; PNG retry if the API rejects with invalid-parameters for the WebP payload)
 - **Storage**: `~/.local/share/mm-video-gen/`
   - `mm-video-gen.sock` — Unix socket
   - `mm-video-gen.db` — SQLite job queue
@@ -42,7 +46,7 @@ mm-video-gen wait <job_id>
 ## CLI Commands
 
 ```
-mm-video-gen queue "prompt" ./output.mp4 [--model MiniMax-Hailuo-2.3]
+mm-video-gen queue [--image path_or_URL] "prompt" ./output.mp4 [--model MiniMax-Hailuo-2.3]
 mm-video-gen status <job_id>
 mm-video-gen list [pending|completed|failed|all]  (`pending` = any of pending, queueing, or processing)
 mm-video-gen wait <job_id>

@@ -33,13 +33,14 @@ func (m VideoModel) DefaultResolution() string {
 }
 
 type CreateVideoReq struct {
-	Model            VideoModel `json:"model"`
-	Prompt           string     `json:"prompt"`
-	PromptOptimizer  *bool      `json:"prompt_optimizer,omitempty"`
-	FastPretreatment *bool      `json:"fast_pretreatment,omitempty"`
-	Duration         int        `json:"duration"`
-	Resolution       string     `json:"resolution"`
-	CallbackURL      string     `json:"callback_url,omitempty"`
+	Model             VideoModel `json:"model"`
+	Prompt            string     `json:"prompt"`
+	FirstFrameImage   string     `json:"first_frame_image,omitempty"`
+	PromptOptimizer   *bool      `json:"prompt_optimizer,omitempty"`
+	FastPretreatment  *bool      `json:"fast_pretreatment,omitempty"`
+	Duration          int        `json:"duration"`
+	Resolution        string     `json:"resolution"`
+	CallbackURL       string     `json:"callback_url,omitempty"`
 }
 
 type CreateVideoResp struct {

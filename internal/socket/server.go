@@ -11,6 +11,9 @@ import (
 
 type Handler func(req map[string]interface{}) map[string]interface{}
 
+// maxSocketLineBytes allows large JSON lines (Base64 WebP in enqueue). Keep below practical socket buffer limits.
+const maxSocketLineBytes = 32 << 20
+
 type Server struct {
 	ln      net.Listener
 	handler Handler
@@ -57,6 +60,7 @@ func (s *Server) Serve() error {
 func (s *Server) handleConn(conn net.Conn) {
 	defer conn.Close()
 	scanner := bufio.NewScanner(conn)
+	scanner.Buffer(make([]byte, 64*1024), maxSocketLineBytes)
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		var req map[string]interface{}

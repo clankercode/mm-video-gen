@@ -14,6 +14,7 @@ import (
 
 	"github.com/art-experiments/mm-video-gen/internal/api"
 	"github.com/art-experiments/mm-video-gen/internal/db"
+	"github.com/art-experiments/mm-video-gen/internal/images"
 )
 
 const InterCallSleep = 12 * time.Second
@@ -91,12 +92,17 @@ func (w *Worker) submitJob(ctx context.Context, job *db.Job) {
 		duration = 6
 	}
 
-	resp, err := w.client.CreateVideoGeneration(ctx, api.CreateVideoReq{
+	createReq := api.CreateVideoReq{
 		Model:      api.VideoModel(job.Model),
 		Prompt:     job.Prompt,
 		Duration:   duration,
 		Resolution: job.Resolution,
-	})
+	}
+	if len(job.FirstFrameWebp) > 0 {
+		createReq.FirstFrameImage = images.DataURLWebP(job.FirstFrameWebp)
+	}
+
+	resp, err := w.client.CreateVideoGeneration(ctx, createReq)
 	if err != nil {
 		log.Printf("create video job %s: %v", job.TaskID, err)
 		if revertErr := w.db.UpdateJobStatus(job.TaskID, db.StatusPending); revertErr != nil {
@@ -106,6 +112,25 @@ func (w *Worker) submitJob(ctx context.Context, job *db.Job) {
 			log.Printf("quota exhausted, pausing queue")
 		}
 		return
+	}
+
+	if resp.BaseResp.StatusCode != 0 && len(job.FirstFrameWebp) > 0 && images.ShouldRetryCreateWithPNG(resp.BaseResp.StatusCode) {
+		pngBytes, perr := images.WebPToPNGBytes(job.FirstFrameWebp)
+		if perr != nil {
+			msg := fmt.Sprintf("create rejected (status %d); PNG fallback failed: %v", resp.BaseResp.StatusCode, perr)
+			log.Printf("create video job %s: %s", job.TaskID, msg)
+			w.db.UpdateJobFailed(job.TaskID, msg)
+			return
+		}
+		createReq.FirstFrameImage = images.DataURLPNG(pngBytes)
+		resp, err = w.client.CreateVideoGeneration(ctx, createReq)
+		if err != nil {
+			log.Printf("create video job %s (PNG retry): %v", job.TaskID, err)
+			if revertErr := w.db.UpdateJobStatus(job.TaskID, db.StatusPending); revertErr != nil {
+				log.Printf("revert job %s to pending: %v", job.TaskID, revertErr)
+			}
+			return
+		}
 	}
 
 	if resp.BaseResp.StatusCode != 0 {

@@ -61,6 +61,37 @@ func TestOpenMigrateAndMinimaxTaskID(t *testing.T) {
 	}
 }
 
+func TestInsertJobWithFirstFrameWebp(t *testing.T) {
+	dir := t.TempDir()
+	database, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	webp := []byte{0x52, 0x49, 0x46, 0x46} // RIFF prefix smoke (not valid webp; column storage only)
+	job := &Job{
+		TaskID:         "job-i2v-1",
+		Prompt:         "p",
+		Model:          "MiniMax-Hailuo-2.3-Fast",
+		Duration:       6,
+		Resolution:     "768P",
+		SymlinkPath:    "out/v.mp4",
+		FirstFrameWebp: webp,
+		Status:         StatusPending,
+	}
+	if err := database.InsertJob(job); err != nil {
+		t.Fatal(err)
+	}
+	got, err := database.GetJobByTaskID("job-i2v-1")
+	if err != nil || got == nil {
+		t.Fatal(err)
+	}
+	if string(got.FirstFrameWebp) != string(webp) {
+		t.Fatalf("first_frame webp round trip: got %d bytes", len(got.FirstFrameWebp))
+	}
+}
+
 func TestEnsureMinimaxTaskIDColumnOnLegacyDB(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "mm-video-gen.db")

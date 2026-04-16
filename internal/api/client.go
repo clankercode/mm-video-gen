@@ -135,11 +135,17 @@ func (c *Client) logAPI(method, endpoint string, req, resp interface{}, statusCo
 		if r.Model != "" {
 			filename := sanitizeFilename(string(r.Model)) + ".json"
 			full := filepath.Join(dir, filename)
+			logReq := interface{}(req)
+			if len(r.FirstFrameImage) > 0 {
+				r2 := r
+				r2.FirstFrameImage = fmt.Sprintf("[first_frame_image data url, %d chars omitted]", len(r.FirstFrameImage))
+				logReq = r2
+			}
 			entry := APILogEntry{
 				Timestamp: time.Now().UTC(),
 				Method:    method,
 				Endpoint:  endpoint,
-				Request:   req,
+				Request:   logReq,
 				Response:  resp,
 			}
 			data, _ := json.MarshalIndent(entry, "", "  ")

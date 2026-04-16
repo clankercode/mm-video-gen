@@ -31,6 +31,9 @@ func Open(dir string) (*DB, error) {
 	if err := db.ensureMinimaxTaskIDColumn(); err != nil {
 		return nil, err
 	}
+	if err := db.ensureFirstFrameWebpColumn(); err != nil {
+		return nil, err
+	}
 	return db, nil
 }
 
@@ -45,6 +48,7 @@ func (db *DB) migrate() error {
 		duration     INTEGER NOT NULL DEFAULT 6,
 		resolution   TEXT    NOT NULL DEFAULT '768P',
 		symlink_path TEXT    NOT NULL,
+		first_frame_image_webp BLOB,
 		status       TEXT    NOT NULL DEFAULT 'pending',
 		file_id      TEXT,
 		video_width  INTEGER,
@@ -77,14 +81,29 @@ func (db *DB) ensureMinimaxTaskIDColumn() error {
 	return nil
 }
 
+func (db *DB) ensureFirstFrameWebpColumn() error {
+	var n int
+	err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('jobs') WHERE name = 'first_frame_image_webp'`).Scan(&n)
+	if err != nil {
+		return fmt.Errorf("pragma jobs: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := db.Exec(`ALTER TABLE jobs ADD COLUMN first_frame_image_webp BLOB`); err != nil {
+		return fmt.Errorf("add first_frame_image_webp: %w", err)
+	}
+	return nil
+}
+
 func (db *DB) InsertJob(job *Job) error {
 	job.CreatedAt = time.Now().UTC()
 	job.UpdatedAt = job.CreatedAt
 	job.ExpiresAt = job.CreatedAt.Add(30 * 24 * time.Hour)
 	result, err := db.Exec(
-		`INSERT INTO jobs (task_id, prompt, model, duration, resolution, symlink_path, status, created_at, updated_at, expires_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		job.TaskID, job.Prompt, job.Model, job.Duration, job.Resolution, job.SymlinkPath, job.Status, job.CreatedAt, job.UpdatedAt, job.ExpiresAt,
+		`INSERT INTO jobs (task_id, prompt, model, duration, resolution, symlink_path, first_frame_image_webp, status, created_at, updated_at, expires_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		job.TaskID, job.Prompt, job.Model, job.Duration, job.Resolution, job.SymlinkPath, nullableBytes(job.FirstFrameWebp), job.Status, job.CreatedAt, job.UpdatedAt, job.ExpiresAt,
 	)
 	if err != nil {
 		return fmt.Errorf("insert job: %w", err)
@@ -97,15 +116,24 @@ func (db *DB) InsertJob(job *Job) error {
 	return nil
 }
 
+func nullableBytes(b []byte) interface{} {
+	if len(b) == 0 {
+		return nil
+	}
+	return b
+}
+
 func (db *DB) GetJobByTaskID(taskID string) (*Job, error) {
 	job := &Job{}
+	var firstFrame []byte
 	err := db.QueryRow(
-		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, status,
+		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, first_frame_image_webp, status,
 		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at
 		 FROM jobs WHERE task_id = ?`, taskID,
-	).Scan(&job.ID, &job.TaskID, &job.MinimaxTaskID, &job.Prompt, &job.Model, &job.Duration, &job.Resolution, &job.SymlinkPath, &job.Status,
+	).Scan(&job.ID, &job.TaskID, &job.MinimaxTaskID, &job.Prompt, &job.Model, &job.Duration, &job.Resolution, &job.SymlinkPath, &firstFrame, &job.Status,
 		&job.FileID, &job.VideoWidth, &job.VideoHeight, &job.ErrorMsg, &job.CreatedAt, &job.UpdatedAt, &job.CompletedAt, &job.ExpiresAt,
 	)
+	job.FirstFrameWebp = cloneBytes(firstFrame)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -117,13 +145,15 @@ func (db *DB) GetJobByTaskID(taskID string) (*Job, error) {
 
 func (db *DB) GetJobByID(id int64) (*Job, error) {
 	job := &Job{}
+	var firstFrame []byte
 	err := db.QueryRow(
-		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, status,
+		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, first_frame_image_webp, status,
 		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at
 		 FROM jobs WHERE id = ?`, id,
-	).Scan(&job.ID, &job.TaskID, &job.MinimaxTaskID, &job.Prompt, &job.Model, &job.Duration, &job.Resolution, &job.SymlinkPath, &job.Status,
+	).Scan(&job.ID, &job.TaskID, &job.MinimaxTaskID, &job.Prompt, &job.Model, &job.Duration, &job.Resolution, &job.SymlinkPath, &firstFrame, &job.Status,
 		&job.FileID, &job.VideoWidth, &job.VideoHeight, &job.ErrorMsg, &job.CreatedAt, &job.UpdatedAt, &job.CompletedAt, &job.ExpiresAt,
 	)
+	job.FirstFrameWebp = cloneBytes(firstFrame)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -131,6 +161,15 @@ func (db *DB) GetJobByID(id int64) (*Job, error) {
 		return nil, fmt.Errorf("get job: %w", err)
 	}
 	return job, nil
+}
+
+func cloneBytes(b []byte) []byte {
+	if len(b) == 0 {
+		return nil
+	}
+	out := make([]byte, len(b))
+	copy(out, b)
+	return out
 }
 
 func (db *DB) UpdateJobStatus(taskID string, status JobStatus) error {
@@ -184,7 +223,7 @@ func (db *DB) UpdateJobCancelled(taskID string) error {
 
 func (db *DB) GetIncompleteJobs() ([]*Job, error) {
 	rows, err := db.Query(
-		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, status,
+		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, first_frame_image_webp, status,
 		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at
 		 FROM jobs WHERE status IN ('pending', 'queueing', 'processing') ORDER BY created_at ASC`,
 	)
@@ -197,7 +236,7 @@ func (db *DB) GetIncompleteJobs() ([]*Job, error) {
 
 func (db *DB) GetJobsIncompleteDesc() ([]*Job, error) {
 	rows, err := db.Query(
-		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, status,
+		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, first_frame_image_webp, status,
 		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at
 		 FROM jobs WHERE status IN ('pending', 'queueing', 'processing') ORDER BY created_at DESC`,
 	)
@@ -210,7 +249,7 @@ func (db *DB) GetJobsIncompleteDesc() ([]*Job, error) {
 
 func (db *DB) GetJobsByStatus(status JobStatus) ([]*Job, error) {
 	rows, err := db.Query(
-		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, status,
+		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, first_frame_image_webp, status,
 		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at
 		 FROM jobs WHERE status = ? ORDER BY created_at DESC`, status,
 	)
@@ -223,7 +262,7 @@ func (db *DB) GetJobsByStatus(status JobStatus) ([]*Job, error) {
 
 func (db *DB) GetAllJobs() ([]*Job, error) {
 	rows, err := db.Query(
-		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, status,
+		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, first_frame_image_webp, status,
 		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at
 		 FROM jobs ORDER BY created_at DESC LIMIT 100`,
 	)
@@ -250,12 +289,14 @@ func scanJobs(rows *sql.Rows) ([]*Job, error) {
 	var jobs []*Job
 	for rows.Next() {
 		job := &Job{}
-		err := rows.Scan(&job.ID, &job.TaskID, &job.MinimaxTaskID, &job.Prompt, &job.Model, &job.Duration, &job.Resolution, &job.SymlinkPath, &job.Status,
+		var firstFrame []byte
+		err := rows.Scan(&job.ID, &job.TaskID, &job.MinimaxTaskID, &job.Prompt, &job.Model, &job.Duration, &job.Resolution, &job.SymlinkPath, &firstFrame, &job.Status,
 			&job.FileID, &job.VideoWidth, &job.VideoHeight, &job.ErrorMsg, &job.CreatedAt, &job.UpdatedAt, &job.CompletedAt, &job.ExpiresAt,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("scan job: %w", err)
 		}
+		job.FirstFrameWebp = cloneBytes(firstFrame)
 		jobs = append(jobs, job)
 	}
 	return jobs, nil

@@ -1,15 +1,20 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/art-experiments/mm-video-gen/internal/images"
 )
 
 var version = "dev"
@@ -58,7 +63,7 @@ func printUsage() {
 	fmt.Fprintf(os.Stderr, `mm-video-gen — MiniMax video generation queue manager
 
 Usage:
-  mm-video-gen queue "prompt text" ./output/vid.mp4 [--model MiniMax-Hailuo-2.3]
+  mm-video-gen queue [--image path_or_URL] "prompt text" ./output/vid.mp4 [--model MiniMax-Hailuo-2.3]
   mm-video-gen status {job_id}
   mm-video-gen list [pending|completed|failed|all]  (pending = not finished yet)
   mm-video-gen wait {job_id}
@@ -139,32 +144,82 @@ func quoteForSystemdEnv(s string) string {
 	return b.String()
 }
 
-func doQueue(args []string, socketPath string) {
-	if len(args) < 2 {
-		log.Fatal("usage: mm-video-gen queue \"prompt\" ./output.mp4 [--model MODEL]")
-	}
-
-	prompt := args[0]
-	symlinkPath := args[1]
-	model := ""
-
-	for i := 2; i < len(args); i++ {
-		if args[i] == "--model" && i+1 < len(args) {
+func parseQueueArgs(args []string) (prompt, symlinkPath, imageRef, model string, err error) {
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--model":
+			if i+1 >= len(args) {
+				return "", "", "", "", fmt.Errorf("--model needs a value")
+			}
 			model = args[i+1]
 			i++
+		case "--image":
+			if i+1 >= len(args) {
+				return "", "", "", "", fmt.Errorf("--image needs a path or URL")
+			}
+			imageRef = args[i+1]
+			i++
+		default:
+			pos = append(pos, args[i])
 		}
+	}
+	if len(pos) < 2 {
+		return "", "", "", "", fmt.Errorf("usage: mm-video-gen queue [--image path_or_URL] \"prompt\" ./output.mp4 [--model MODEL]")
+	}
+	return pos[0], pos[1], imageRef, model, nil
+}
+
+func loadImageWebP(ref string) ([]byte, error) {
+	var r io.Reader
+	if strings.HasPrefix(ref, "http://") || strings.HasPrefix(ref, "https://") {
+		client := &http.Client{Timeout: 3 * time.Minute}
+		resp, err := client.Get(ref)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("GET image: HTTP %d", resp.StatusCode)
+		}
+		r = resp.Body
+	} else {
+		f, err := os.Open(ref)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		r = f
+	}
+	return images.NormalizeToWebP(r)
+}
+
+func doQueue(args []string, socketPath string) {
+	prompt, symlinkPath, imageRef, model, err := parseQueueArgs(args)
+	if err != nil {
+		log.Fatal(err)
 	}
 
 	if model == "" {
 		model = "MiniMax-Hailuo-2.3-Fast"
 	}
 
-	resp := send(socketPath, map[string]interface{}{
+	req := map[string]interface{}{
 		"cmd":          "enqueue",
 		"prompt":       prompt,
 		"symlink_path": symlinkPath,
 		"model":        model,
-	})
+	}
+
+	if imageRef != "" {
+		webpBytes, err := loadImageWebP(imageRef)
+		if err != nil {
+			log.Fatalf("image: %v", err)
+		}
+		req["first_frame_image_webp_b64"] = base64.StdEncoding.EncodeToString(webpBytes)
+	}
+
+	resp := send(socketPath, req)
 
 	if errMsg, ok := resp["msg"].(string); ok {
 		log.Fatalf("daemon error: %s", errMsg)
