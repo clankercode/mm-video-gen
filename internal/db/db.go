@@ -312,7 +312,19 @@ func (db *DB) RunQuotaPeriodMaintenance(periodKey string) error {
 		return tx.Commit()
 	}
 
-	if last != "" {
+	// Real rollover: last meta was a different period. Bootstrap: last is empty but
+	// there are still waiting_for_quota rows (e.g. restored DB without worker_meta).
+	shouldPromote := last != ""
+	if !shouldPromote {
+		var n int
+		if cerr := tx.QueryRow(`SELECT COUNT(*) FROM jobs WHERE status = ?`, StatusWaitingForQuota).Scan(&n); cerr != nil {
+			_ = tx.Rollback()
+			return cerr
+		}
+		shouldPromote = n > 0
+	}
+
+	if shouldPromote {
 		if _, err = tx.Exec(
 			`UPDATE jobs SET status = ?, error_msg = '', minimax_task_id = NULL, updated_at = ? WHERE status = ?`,
 			StatusPending, time.Now().UTC(), StatusWaitingForQuota,

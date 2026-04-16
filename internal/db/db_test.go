@@ -269,3 +269,45 @@ func TestUpdateFailedJobToWaitingForQuota(t *testing.T) {
 		t.Fatal("expected error deferring non-failed job")
 	}
 }
+
+func TestRunQuotaPeriodMaintenanceBootstrapWithoutMeta(t *testing.T) {
+	dir := t.TempDir()
+	database, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	job := &Job{
+		TaskID:      "job-bootstrap-wfq",
+		Prompt:      "p",
+		Model:       "MiniMax-Hailuo-2.3-Fast",
+		Duration:    6,
+		Resolution:  "768P",
+		SymlinkPath: "/tmp/x.mp4",
+		Status:      StatusWaitingForQuota,
+		ErrorMsg:    "deferred",
+	}
+	if err := database.InsertJob(job); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := database.RunQuotaPeriodMaintenance("2026-05-10"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := database.GetJobByTaskID("job-bootstrap-wfq")
+	if err != nil || got == nil {
+		t.Fatal(err)
+	}
+	if got.Status != StatusPending {
+		t.Fatalf("bootstrap promote: got status %s", got.Status)
+	}
+	var meta string
+	if err := database.QueryRow(`SELECT value FROM worker_meta WHERE key = ?`, metaKeyLastQuotaPeriod).Scan(&meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta != "2026-05-10" {
+		t.Fatalf("meta: got %q", meta)
+	}
+}

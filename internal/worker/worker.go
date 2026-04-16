@@ -230,11 +230,17 @@ func (w *Worker) pollJob(ctx context.Context, job *db.Job) {
 	resp, err := w.client.QueryVideoGeneration(ctx, queryID)
 	if err != nil {
 		log.Printf("query job %s (minimax %s): %v", job.TaskID, queryID, err)
+		time.Sleep(InterCallSleep)
 		return
 	}
 
 	if resp.BaseResp.StatusCode != 0 {
 		errMsg := fmt.Sprintf("status_code=%d status_msg=%s", resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg)
+		if quota.ModelHasDailyCap(job.Model) && quota.IsAPISubmissionQuotaExhausted(resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg) {
+			log.Printf("query job %s: %s (will retry)", job.TaskID, errMsg)
+			time.Sleep(InterCallSleep)
+			return
+		}
 		log.Printf("query job %s failed: %s", job.TaskID, errMsg)
 		w.db.UpdateJobFailed(job.TaskID, errMsg)
 		return
@@ -279,6 +285,11 @@ func (w *Worker) downloadAndSymlink(ctx context.Context, job *db.Job, fileID str
 
 	if dlResp.BaseResp.StatusCode != 0 {
 		errMsg := fmt.Sprintf("retrieve file: status_code=%d status_msg=%s", dlResp.BaseResp.StatusCode, dlResp.BaseResp.StatusMsg)
+		if quota.ModelHasDailyCap(job.Model) && quota.IsAPISubmissionQuotaExhausted(dlResp.BaseResp.StatusCode, dlResp.BaseResp.StatusMsg) {
+			log.Printf("retrieve file %s: %s (will retry)", fileID, errMsg)
+			time.Sleep(InterCallSleep)
+			return
+		}
 		log.Printf("retrieve file %s failed: %s", fileID, errMsg)
 		if failErr := w.db.UpdateJobFailed(job.TaskID, errMsg); failErr != nil {
 			log.Printf("mark job failed after retrieve error %s: %v", job.TaskID, failErr)
