@@ -1,0 +1,14 @@
+[Unit]
+Description=MiniMax Video Generation Queue Daemon
+
+[Service]
+Type=simple
+ExecStart=/home/%u/.local/share/mm-video-gen/bin/mm-video-gend
+Environment=MINIMAX_API_KEY=%i
+Restart=on-failure
+RestartSec=5s
+WorkingDirectory=%h/.local/share/mm-video-gen
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
