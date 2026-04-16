@@ -1,5 +1,7 @@
 # Submission Priority, Queueing, and Failure Handling
 
+**Status:** Implemented in the daemon (`internal/quota`, `internal/worker`, `internal/db`): `waiting_for_quota` jobs, SQLite `submission_quota` + `worker_meta`, pre-submit cap, API quota/rate-limit deferral, and 01:05 local period rollover with promotion back to `pending`.
+
 ## The Problem
 Currently, when the `mm-video-gend` daemon hits the daily API limit, jobs immediately enter a `failed` state. Since our workflow for the short film requires generating many clips spread over several days, we need the daemon to handle quota limits more gracefully. Instead of hard-failing, it should queue the jobs and automatically retry them when the daily quota resets.
 

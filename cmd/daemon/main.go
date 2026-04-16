@@ -181,7 +181,7 @@ func handleList(database *db.DB, req map[string]interface{}) map[string]interfac
 
 	switch filter {
 	case "pending":
-		// Not-yet-terminal: pending, queueing, or processing (matches common “still running” expectation).
+		// Not-yet-terminal: pending, queueing, processing, or waiting_for_quota (deferred for quota).
 		jobs, err = database.GetJobsIncompleteDesc()
 	case "completed":
 		jobs, err = database.GetJobsByStatus(db.StatusCompleted)
@@ -225,7 +225,7 @@ func handleCancel(database *db.DB, req map[string]interface{}) map[string]interf
 		return map[string]interface{}{"cmd": "error", "msg": "job not found"}
 	}
 
-	if job.Status != db.StatusPending {
+	if job.Status != db.StatusPending && job.Status != db.StatusWaitingForQuota {
 		return map[string]interface{}{"cmd": "error", "msg": fmt.Sprintf("cannot cancel job in status %s", job.Status)}
 	}
 

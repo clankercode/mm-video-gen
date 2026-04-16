@@ -144,3 +144,83 @@ func TestEnsureMinimaxTaskIDColumnOnLegacyDB(t *testing.T) {
 		t.Fatalf("expected empty minimax id before set, got %q", got.MinimaxTaskID)
 	}
 }
+
+func TestSubmissionQuotaIncrement(t *testing.T) {
+	dir := t.TempDir()
+	database, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	const model = "MiniMax-Hailuo-2.3-Fast"
+	const period = "2026-04-20"
+	n, err := database.GetSubmissionCount(model, period)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("count: got %d", n)
+	}
+	if err := database.IncrementSubmissionCount(model, period); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.IncrementSubmissionCount(model, period); err != nil {
+		t.Fatal(err)
+	}
+	n2, err := database.GetSubmissionCount(model, period)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n2 != 2 {
+		t.Fatalf("after increment: got %d", n2)
+	}
+}
+
+func TestRunQuotaPeriodMaintenancePromotesWaiting(t *testing.T) {
+	dir := t.TempDir()
+	database, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	job := &Job{
+		TaskID:      "job-wait-quota",
+		Prompt:      "p",
+		Model:       "MiniMax-Hailuo-2.3-Fast",
+		Duration:    6,
+		Resolution:  "768P",
+		SymlinkPath: "/tmp/out.mp4",
+		Status:      StatusWaitingForQuota,
+	}
+	if err := database.InsertJob(job); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(
+		`INSERT INTO worker_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		metaKeyLastQuotaPeriod, "2026-01-01",
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := database.RunQuotaPeriodMaintenance("2026-01-02"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := database.GetJobByTaskID("job-wait-quota")
+	if err != nil || got == nil {
+		t.Fatal(err)
+	}
+	if got.Status != StatusPending {
+		t.Fatalf("status after rollover: got %s", got.Status)
+	}
+
+	var meta string
+	if err := database.QueryRow(`SELECT value FROM worker_meta WHERE key = ?`, metaKeyLastQuotaPeriod).Scan(&meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta != "2026-01-02" {
+		t.Fatalf("meta: got %q", meta)
+	}
+}

@@ -35,7 +35,7 @@ mm-video-gen wait <job_id>
 
 ## Architecture
 
-- **Daemon** (`mm-video-gend`): runs on host, manages SQLite queue, polls MiniMax API, downloads videos, creates symlinks
+- **Daemon** (`mm-video-gend`): runs on host, manages SQLite queue, polls MiniMax API, downloads videos, creates symlinks. For **MiniMax-Hailuo-2.3** and **MiniMax-Hailuo-2.3-Fast**, it enforces a **local cap of 2 successful submissions per calendar window** (window starts **01:05 local**); jobs over the cap or provider quota signals go to **waiting_for_quota** and return to **pending** after the next window (see `submission-priority-and-failure.md`).
 - **CLI** (`mm-video-gen`): thin client that speaks JSON over Unix socket to daemon; responses are read **byte-by-byte up to 32 MiB** per line (no unbounded buffer while waiting for newline). The output path you pass to `queue` is converted to an **absolute path in the CLI’s working directory** before enqueue, so the daemon’s symlink points at your project tree (not the daemon’s cwd). Optional `--image` for I2V (first frame is normalized to WebP in the DB, then sent as a data URL; PNG retry if the API rejects with invalid-parameters for the WebP payload)
 - **Storage**: `~/.local/share/mm-video-gen/`
   - `mm-video-gen.sock` — Unix socket (newline-delimited JSON; single-line requests up to about **32 MiB** so large Base64 image payloads can be enqueued)
@@ -48,7 +48,7 @@ mm-video-gen wait <job_id>
 ```
 mm-video-gen queue [--image path_or_URL] "prompt" ./output.mp4 [--model MiniMax-Hailuo-2.3]
 mm-video-gen status <job_id>
-mm-video-gen list [pending|completed|failed|all]  (`pending` = any of pending, queueing, or processing)
+mm-video-gen list [pending|completed|failed|all]  (`pending` = pending, queueing, processing, or **waiting_for_quota** — deferred until the next local quota window)
 mm-video-gen wait <job_id>
 mm-video-gen cancel <job_id>
 mm-video-gen daemon start|stop|restart|status

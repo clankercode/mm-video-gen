@@ -70,7 +70,7 @@ func printUsage() {
 Usage:
   mm-video-gen queue [--image path_or_URL] "prompt text" ./output/vid.mp4 [--model MiniMax-Hailuo-2.3]
   mm-video-gen status {job_id}
-  mm-video-gen list [pending|completed|failed|all]  (pending = not finished yet)
+  mm-video-gen list [pending|completed|failed|all]  (pending = not finished, includes waiting_for_quota)
   mm-video-gen wait {job_id}
   mm-video-gen cancel {job_id}
   mm-video-gen daemon start|stop|restart|status

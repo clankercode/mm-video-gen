@@ -7,13 +7,14 @@ import (
 type JobStatus string
 
 const (
-	StatusPending    JobStatus = "pending"
-	StatusQueueing   JobStatus = "queueing"
-	StatusProcessing JobStatus = "processing"
-	StatusCompleted  JobStatus = "completed"
-	StatusFailed     JobStatus = "failed"
-	StatusExpired    JobStatus = "expired"
-	StatusCancelled  JobStatus = "cancelled"
+	StatusPending         JobStatus = "pending"
+	StatusQueueing        JobStatus = "queueing"
+	StatusProcessing      JobStatus = "processing"
+	StatusWaitingForQuota JobStatus = "waiting_for_quota"
+	StatusCompleted       JobStatus = "completed"
+	StatusFailed          JobStatus = "failed"
+	StatusExpired         JobStatus = "expired"
+	StatusCancelled       JobStatus = "cancelled"
 )
 
 type Job struct {

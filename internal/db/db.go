@@ -34,6 +34,9 @@ func Open(dir string) (*DB, error) {
 	if err := db.ensureFirstFrameWebpColumn(); err != nil {
 		return nil, err
 	}
+	if err := db.ensureQuotaTables(); err != nil {
+		return nil, err
+	}
 	return db, nil
 }
 
@@ -79,6 +82,22 @@ func (db *DB) ensureMinimaxTaskIDColumn() error {
 		return fmt.Errorf("add minimax_task_id: %w", err)
 	}
 	return nil
+}
+
+func (db *DB) ensureQuotaTables() error {
+	_, err := db.Exec(`
+	CREATE TABLE IF NOT EXISTS worker_meta (
+		key   TEXT PRIMARY KEY NOT NULL,
+		value TEXT NOT NULL
+	);
+	CREATE TABLE IF NOT EXISTS submission_quota (
+		model      TEXT NOT NULL,
+		period_key TEXT NOT NULL,
+		count      INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (model, period_key)
+	);
+	`)
+	return err
 }
 
 func (db *DB) ensureFirstFrameWebpColumn() error {
@@ -213,6 +232,83 @@ func (db *DB) UpdateJobFailed(taskID string, errorMsg string) error {
 	return err
 }
 
+func (db *DB) UpdateJobWaitingForQuota(taskID string, errorMsg string) error {
+	_, err := db.Exec(
+		`UPDATE jobs SET status = ?, error_msg = ?, minimax_task_id = NULL, updated_at = ? WHERE task_id = ?`,
+		StatusWaitingForQuota, errorMsg, time.Now().UTC(), taskID,
+	)
+	return err
+}
+
+func (db *DB) GetSubmissionCount(model, periodKey string) (int, error) {
+	var n int
+	err := db.QueryRow(
+		`SELECT COALESCE(count, 0) FROM submission_quota WHERE model = ? AND period_key = ?`,
+		model, periodKey,
+	).Scan(&n)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+func (db *DB) IncrementSubmissionCount(model, periodKey string) error {
+	_, err := db.Exec(
+		`INSERT INTO submission_quota (model, period_key, count) VALUES (?, ?, 1)
+		 ON CONFLICT(model, period_key) DO UPDATE SET count = count + 1`,
+		model, periodKey,
+	)
+	return err
+}
+
+const metaKeyLastQuotaPeriod = "last_processed_quota_period"
+
+// RunQuotaPeriodMaintenance advances persisted quota-period metadata when the local
+// window (see internal/quota) changes. When crossing into a new window, jobs in
+// waiting_for_quota are moved back to pending for the worker to retry.
+func (db *DB) RunQuotaPeriodMaintenance(periodKey string) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+
+	var last string
+	qerr := tx.QueryRow(`SELECT value FROM worker_meta WHERE key = ?`, metaKeyLastQuotaPeriod).Scan(&last)
+	if qerr == sql.ErrNoRows {
+		last = ""
+	} else if qerr != nil {
+		_ = tx.Rollback()
+		return qerr
+	}
+
+	if last == periodKey {
+		return tx.Commit()
+	}
+
+	if last != "" {
+		if _, err = tx.Exec(
+			`UPDATE jobs SET status = ?, error_msg = '', minimax_task_id = NULL, updated_at = ? WHERE status = ?`,
+			StatusPending, time.Now().UTC(), StatusWaitingForQuota,
+		); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+
+	if _, err = tx.Exec(
+		`INSERT INTO worker_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		metaKeyLastQuotaPeriod, periodKey,
+	); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+
+	return tx.Commit()
+}
+
 func (db *DB) UpdateJobCancelled(taskID string) error {
 	_, err := db.Exec(
 		`UPDATE jobs SET status = ?, updated_at = ? WHERE task_id = ?`,
@@ -238,7 +334,7 @@ func (db *DB) GetJobsIncompleteDesc() ([]*Job, error) {
 	rows, err := db.Query(
 		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, first_frame_image_webp, status,
 		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at
-		 FROM jobs WHERE status IN ('pending', 'queueing', 'processing') ORDER BY created_at DESC`,
+		 FROM jobs WHERE status IN ('pending', 'queueing', 'processing', 'waiting_for_quota') ORDER BY created_at DESC`,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("query incomplete jobs: %w", err)
@@ -276,7 +372,7 @@ func (db *DB) GetAllJobs() ([]*Job, error) {
 func (db *DB) ExpireOldJobs() (int64, error) {
 	now := time.Now().UTC()
 	result, err := db.Exec(
-		`UPDATE jobs SET status = ? WHERE status IN ('pending', 'queueing', 'processing') AND expires_at < ?`,
+		`UPDATE jobs SET status = ? WHERE status IN ('pending', 'queueing', 'processing', 'waiting_for_quota') AND expires_at < ?`,
 		StatusExpired, now,
 	)
 	if err != nil {

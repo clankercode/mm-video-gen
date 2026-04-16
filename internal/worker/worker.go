@@ -9,12 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/art-experiments/mm-video-gen/internal/api"
 	"github.com/art-experiments/mm-video-gen/internal/db"
 	"github.com/art-experiments/mm-video-gen/internal/images"
+	"github.com/art-experiments/mm-video-gen/internal/quota"
 )
 
 const InterCallSleep = 12 * time.Second
@@ -31,6 +31,9 @@ func New(client *api.Client, database *db.DB) *Worker {
 func (w *Worker) Run(ctx context.Context) error {
 	if _, err := w.db.ExpireOldJobs(); err != nil {
 		log.Printf("expire old jobs: %v", err)
+	}
+	if err := w.db.RunQuotaPeriodMaintenance(quota.PeriodKey(time.Now())); err != nil {
+		log.Printf("quota period maintenance: %v", err)
 	}
 
 	jobs, err := w.db.GetIncompleteJobs()
@@ -54,6 +57,9 @@ func (w *Worker) Run(ctx context.Context) error {
 			return ctx.Err()
 		case <-ticker.C:
 			w.db.ExpireOldJobs()
+			if err := w.db.RunQuotaPeriodMaintenance(quota.PeriodKey(time.Now())); err != nil {
+				log.Printf("quota period maintenance: %v", err)
+			}
 			jobs, err := w.db.GetIncompleteJobs()
 			if err != nil {
 				log.Printf("get incomplete jobs: %v", err)
@@ -87,6 +93,23 @@ func (w *Worker) processJob(ctx context.Context, job *db.Job) {
 }
 
 func (w *Worker) submitJob(ctx context.Context, job *db.Job) {
+	periodKey := quota.PeriodKey(time.Now())
+	if quota.ModelHasDailyCap(job.Model) {
+		n, err := w.db.GetSubmissionCount(job.Model, periodKey)
+		if err != nil {
+			log.Printf("submission quota read job %s: %v", job.TaskID, err)
+			return
+		}
+		if n >= quota.MaxClipsPerModelPerPeriod {
+			msg := fmt.Sprintf("local daily submission cap (%d/%s window for %s) reached; will retry after next quota window (~1:05 local)",
+				quota.MaxClipsPerModelPerPeriod, periodKey, job.Model)
+			if err := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); err != nil {
+				log.Printf("mark job %s waiting_for_quota: %v", job.TaskID, err)
+			}
+			return
+		}
+	}
+
 	if err := w.db.UpdateJobStatus(job.TaskID, db.StatusQueueing); err != nil {
 		log.Printf("update job %s to queueing: %v", job.TaskID, err)
 		return
@@ -110,11 +133,15 @@ func (w *Worker) submitJob(ctx context.Context, job *db.Job) {
 	resp, err := w.client.CreateVideoGeneration(ctx, createReq)
 	if err != nil {
 		log.Printf("create video job %s: %v", job.TaskID, err)
+		if quota.ModelHasDailyCap(job.Model) && quota.NetworkErrSuggestsQuota(err) {
+			msg := fmt.Sprintf("quota signal from transport: %v", err)
+			if derr := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); derr != nil {
+				log.Printf("mark job %s waiting_for_quota: %v", job.TaskID, derr)
+			}
+			return
+		}
 		if revertErr := w.db.UpdateJobStatus(job.TaskID, db.StatusPending); revertErr != nil {
 			log.Printf("revert job %s to pending: %v", job.TaskID, revertErr)
-		}
-		if strings.Contains(err.Error(), "1008") || strings.Contains(err.Error(), "insufficient balance") {
-			log.Printf("quota exhausted, pausing queue")
 		}
 		return
 	}
@@ -131,6 +158,13 @@ func (w *Worker) submitJob(ctx context.Context, job *db.Job) {
 		resp, err = w.client.CreateVideoGeneration(ctx, createReq)
 		if err != nil {
 			log.Printf("create video job %s (PNG retry): %v", job.TaskID, err)
+			if quota.ModelHasDailyCap(job.Model) && quota.NetworkErrSuggestsQuota(err) {
+				msg := fmt.Sprintf("quota signal from transport (PNG retry): %v", err)
+				if derr := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); derr != nil {
+					log.Printf("mark job %s waiting_for_quota: %v", job.TaskID, derr)
+				}
+				return
+			}
 			if revertErr := w.db.UpdateJobStatus(job.TaskID, db.StatusPending); revertErr != nil {
 				log.Printf("revert job %s to pending: %v", job.TaskID, revertErr)
 			}
@@ -139,6 +173,13 @@ func (w *Worker) submitJob(ctx context.Context, job *db.Job) {
 	}
 
 	if resp.BaseResp.StatusCode != 0 {
+		if quota.ModelHasDailyCap(job.Model) && quota.IsAPISubmissionQuotaExhausted(resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg) {
+			msg := fmt.Sprintf("quota or rate limit (status_code=%d status_msg=%s)", resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg)
+			if err := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); err != nil {
+				log.Printf("mark job %s waiting_for_quota: %v", job.TaskID, err)
+			}
+			return
+		}
 		errMsg := fmt.Sprintf("status_code=%d status_msg=%s", resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg)
 		log.Printf("create video job %s failed: %s", job.TaskID, errMsg)
 		w.db.UpdateJobFailed(job.TaskID, errMsg)
@@ -160,6 +201,12 @@ func (w *Worker) submitJob(ctx context.Context, job *db.Job) {
 		return
 	}
 	job.MinimaxTaskID = resp.TaskID
+
+	if quota.ModelHasDailyCap(job.Model) {
+		if err := w.db.IncrementSubmissionCount(job.Model, periodKey); err != nil {
+			log.Printf("increment submission quota for job %s: %v", job.TaskID, err)
+		}
+	}
 
 	w.pollJob(ctx, job)
 	time.Sleep(InterCallSleep)
