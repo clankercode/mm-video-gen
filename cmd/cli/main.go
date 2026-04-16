@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -16,6 +18,9 @@ import (
 
 	"github.com/art-experiments/mm-video-gen/internal/images"
 )
+
+// maxSocketResponseBytes matches the daemon line scanner cap (see internal/socket).
+const maxSocketResponseBytes = 32 << 20
 
 var version = "dev"
 
@@ -92,17 +97,36 @@ func send(socketPath string, req map[string]interface{}) map[string]interface{} 
 		log.Fatalf("write request: %v", err)
 	}
 
-	resp := make([]byte, 65536)
-	n, err := conn.Read(resp)
+	line, err := readLineCapped(conn, maxSocketResponseBytes)
 	if err != nil {
 		log.Fatalf("read response: %v", err)
 	}
 
 	var out map[string]interface{}
-	if err := json.Unmarshal(resp[:n], &out); err != nil {
+	if err := json.Unmarshal(line, &out); err != nil {
 		log.Fatalf("parse response: %v", err)
 	}
 	return out
+}
+
+// readLineCapped reads until '\n' without retaining more than max bytes (excluding the newline).
+func readLineCapped(r io.Reader, max int) ([]byte, error) {
+	br := bufio.NewReaderSize(r, 64*1024)
+	var out []byte
+	for {
+		b, err := br.ReadByte()
+		if err != nil {
+			return nil, err
+		}
+		if b == '\n' {
+			break
+		}
+		if len(out) >= max {
+			return nil, fmt.Errorf("response line exceeds %d bytes before newline", max)
+		}
+		out = append(out, b)
+	}
+	return out, nil
 }
 
 func shortJobID(id string, maxLen int) string {
@@ -171,7 +195,6 @@ func parseQueueArgs(args []string) (prompt, symlinkPath, imageRef, model string,
 }
 
 func loadImageWebP(ref string) ([]byte, error) {
-	var r io.Reader
 	if strings.HasPrefix(ref, "http://") || strings.HasPrefix(ref, "https://") {
 		client := &http.Client{Timeout: 3 * time.Minute}
 		resp, err := client.Get(ref)
@@ -182,16 +205,21 @@ func loadImageWebP(ref string) ([]byte, error) {
 		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("GET image: HTTP %d", resp.StatusCode)
 		}
-		r = resp.Body
-	} else {
-		f, err := os.Open(ref)
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, int64(images.MaxMiniMaxImageBytes)+1))
 		if err != nil {
 			return nil, err
 		}
-		defer f.Close()
-		r = f
+		if len(raw) > images.MaxMiniMaxImageBytes {
+			return nil, fmt.Errorf("image download exceeds %d bytes", images.MaxMiniMaxImageBytes)
+		}
+		return images.NormalizeToWebP(bytes.NewReader(raw))
 	}
-	return images.NormalizeToWebP(r)
+	f, err := os.Open(ref)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return images.NormalizeToWebP(f)
 }
 
 func doQueue(args []string, socketPath string) {

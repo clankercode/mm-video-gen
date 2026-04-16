@@ -45,6 +45,16 @@ OpenAPI `servers` list **`https://api.minimax.io`** (same as this repo’s `inte
 - Documentation index for automated discovery: `https://platform.minimax.io/docs/llms.txt`
 - Official MCP (separate product): `https://github.com/MiniMax-AI/MiniMax-MCP`
 
+## Image-to-video (`first_frame_image`)
+
+Per [Image-to-Video Task](https://platform.minimax.io/docs/api-reference/video-generation-i2v) OpenAPI, **`POST /v1/video_generation`** accepts **`first_frame_image`**: a public URL or a Base64 **data URL** (`data:image/jpeg;base64,...`). Documented raster formats: **JPG, JPEG, PNG, WebP**; size under **20 MB**; short edge and aspect-ratio constraints apply per provider docs.
+
 ## Implementation note (this repo)
 
 The daemon stores a **client job id** (`job-<nanoseconds>`) for the CLI and SQLite primary lookup, and persists MiniMax’s **`task_id` from the create response** in `jobs.minimax_task_id` for polling and provider correlation.
+
+For I2V, the CLI sends **`first_frame_image_webp_b64`** (Base64 of **lossy WebP** produced locally) over the Unix socket; the daemon stores bytes in **`jobs.first_frame_image_webp`**. The worker sets **`first_frame_image`** on the create JSON to **`data:image/webp;base64,...`**. If **`base_resp.status_code`** is **2013** (invalid input parameters), the worker **retries once** with **`data:image/png;base64,...`** derived from the stored WebP. **Create** API logs **redact** the data URL to a short placeholder.
+
+WebP **encoding** uses **`github.com/skrashevich/go-webp`** (pure Go); decoding uses `image.Decode` with JPEG/PNG/GIF imports plus WebP registration from that module.
+
+The CLI reads daemon replies with the same **32 MiB** per-line ceiling as the socket server: **`readLineCapped`** in `cmd/cli` reads byte-by-byte until newline (bounded memory); the daemon uses a **`bufio.Scanner`** buffer of the same size (`internal/socket`).

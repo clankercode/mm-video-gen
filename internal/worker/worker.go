@@ -71,7 +71,12 @@ func (w *Worker) processJob(ctx context.Context, job *db.Job) {
 	case db.StatusPending:
 		w.submitJob(ctx, job)
 	case db.StatusQueueing:
-		w.pollJob(ctx, job)
+		// Resume create path if we never persisted a provider task_id (e.g. crash between MiniMax responses during WebP→PNG retry).
+		if job.MinimaxTaskID == "" {
+			w.submitJob(ctx, job)
+		} else {
+			w.pollJob(ctx, job)
+		}
 	case db.StatusProcessing:
 		if job.FileID != "" {
 			w.downloadAndSymlink(ctx, job, job.FileID)
