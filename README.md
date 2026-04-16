@@ -36,7 +36,7 @@ mm-video-gen wait <job_id>
 ## Architecture
 
 - **Daemon** (`mm-video-gend`): runs on host, manages SQLite queue, polls MiniMax API, downloads videos, creates symlinks
-- **CLI** (`mm-video-gen`): thin client that speaks JSON over Unix socket to daemon; responses are read **byte-by-byte up to 32 MiB** per line (no unbounded buffer while waiting for newline). Optional `--image` for I2V (first frame is normalized to WebP in the DB, then sent as a data URL; PNG retry if the API rejects with invalid-parameters for the WebP payload)
+- **CLI** (`mm-video-gen`): thin client that speaks JSON over Unix socket to daemon; responses are read **byte-by-byte up to 32 MiB** per line (no unbounded buffer while waiting for newline). The output path you pass to `queue` is converted to an **absolute path in the CLI’s working directory** before enqueue, so the daemon’s symlink points at your project tree (not the daemon’s cwd). Optional `--image` for I2V (first frame is normalized to WebP in the DB, then sent as a data URL; PNG retry if the API rejects with invalid-parameters for the WebP payload)
 - **Storage**: `~/.local/share/mm-video-gen/`
   - `mm-video-gen.sock` — Unix socket (newline-delimited JSON; single-line requests up to about **32 MiB** so large Base64 image payloads can be enqueued)
   - `mm-video-gen.db` — SQLite job queue (`jobs.first_frame_image_webp` holds **lossy WebP** bytes for I2V jobs, null for T2V-only)

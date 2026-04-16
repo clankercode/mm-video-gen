@@ -307,9 +307,15 @@ func (w *Worker) downloadFile(ctx context.Context, urlStr, dest string) error {
 }
 
 func (w *Worker) createSymlink(symlinkPath, videoPath string) error {
-	absSymlink, err := filepath.Abs(filepath.Join(os.Getenv("HOME"), symlinkPath))
-	if err != nil {
-		absSymlink = symlinkPath
+	absSymlink := filepath.Clean(symlinkPath)
+	var err error
+	if !filepath.IsAbs(absSymlink) {
+		// New CLI always sends an absolute path. Relative paths may come from
+		// older clients or raw socket use; resolve against the daemon's cwd.
+		absSymlink, err = filepath.Abs(absSymlink)
+		if err != nil {
+			return fmt.Errorf("resolve output path: %w", err)
+		}
 	}
 
 	dir := filepath.Dir(absSymlink)
@@ -317,6 +323,6 @@ func (w *Worker) createSymlink(symlinkPath, videoPath string) error {
 		return fmt.Errorf("mkdir: %w", err)
 	}
 
-	os.Remove(absSymlink)
+	_ = os.Remove(absSymlink)
 	return os.Symlink(videoPath, absSymlink)
 }
