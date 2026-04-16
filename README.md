@@ -44,7 +44,7 @@ mm-video-gen wait <job_id>
 ```
 mm-video-gen queue "prompt" ./output.mp4 [--model MiniMax-Hailuo-2.3]
 mm-video-gen status <job_id>
-mm-video-gen list [pending|completed|failed|all]
+mm-video-gen list [pending|completed|failed|all]  (`pending` = any of pending, queueing, or processing)
 mm-video-gen wait <job_id>
 mm-video-gen cancel <job_id>
 mm-video-gen daemon start|stop|restart|status

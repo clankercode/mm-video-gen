@@ -60,7 +60,7 @@ func printUsage() {
 Usage:
   mm-video-gen queue "prompt text" ./output/vid.mp4 [--model MiniMax-Hailuo-2.3]
   mm-video-gen status {job_id}
-  mm-video-gen list [pending|completed|failed|all]
+  mm-video-gen list [pending|completed|failed|all]  (pending = not finished yet)
   mm-video-gen wait {job_id}
   mm-video-gen cancel {job_id}
   mm-video-gen daemon start|stop|restart|status
@@ -217,10 +217,17 @@ func doList(args []string, socketPath string) {
 		log.Fatalf("daemon error: %s", errMsg)
 	}
 
-	jobs, _ := resp["jobs"].([]interface{})
+	jobs, ok := resp["jobs"].([]interface{})
+	if !ok {
+		jobs = nil
+	}
 	fmt.Printf("%d job(s)\n", len(jobs))
 	for _, j := range jobs {
-		jm := j.(map[string]interface{})
+		jm, ok := j.(map[string]interface{})
+		if !ok {
+			log.Printf("list: skip non-object job entry")
+			continue
+		}
 		jobID, _ := jm["job_id"].(string)
 		status, _ := jm["status"].(string)
 		model, _ := jm["model"].(string)

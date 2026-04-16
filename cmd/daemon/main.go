@@ -168,7 +168,8 @@ func handleList(database *db.DB, req map[string]interface{}) map[string]interfac
 
 	switch filter {
 	case "pending":
-		jobs, err = database.GetJobsByStatus(db.StatusPending)
+		// Not-yet-terminal: pending, queueing, or processing (matches common “still running” expectation).
+		jobs, err = database.GetJobsIncompleteDesc()
 	case "completed":
 		jobs, err = database.GetJobsByStatus(db.StatusCompleted)
 	case "failed":

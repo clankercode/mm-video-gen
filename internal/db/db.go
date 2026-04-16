@@ -195,6 +195,19 @@ func (db *DB) GetIncompleteJobs() ([]*Job, error) {
 	return scanJobs(rows)
 }
 
+func (db *DB) GetJobsIncompleteDesc() ([]*Job, error) {
+	rows, err := db.Query(
+		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, status,
+		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at
+		 FROM jobs WHERE status IN ('pending', 'queueing', 'processing') ORDER BY created_at DESC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query incomplete jobs: %w", err)
+	}
+	defer rows.Close()
+	return scanJobs(rows)
+}
+
 func (db *DB) GetJobsByStatus(status JobStatus) ([]*Job, error) {
 	rows, err := db.Query(
 		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, status,

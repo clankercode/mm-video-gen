@@ -123,6 +123,10 @@ func (w *Worker) submitJob(ctx context.Context, job *db.Job) {
 
 	if err := w.db.UpdateJobMinimaxTaskID(job.TaskID, resp.TaskID); err != nil {
 		log.Printf("store minimax task id for %s: %v", job.TaskID, err)
+		msg := fmt.Sprintf("could not persist provider task_id (orphaned remote task %s): %v", resp.TaskID, err)
+		if failErr := w.db.UpdateJobFailed(job.TaskID, msg); failErr != nil {
+			log.Printf("mark job failed after persist error %s: %v", job.TaskID, failErr)
+		}
 		return
 	}
 	job.MinimaxTaskID = resp.TaskID
@@ -132,14 +136,18 @@ func (w *Worker) submitJob(ctx context.Context, job *db.Job) {
 }
 
 func (w *Worker) pollJob(ctx context.Context, job *db.Job) {
+	if job.MinimaxTaskID == "" {
+		msg := "missing provider task_id in database; cancel this job and enqueue again"
+		if err := w.db.UpdateJobFailed(job.TaskID, msg); err != nil {
+			log.Printf("mark job failed (no minimax id) %s: %v", job.TaskID, err)
+		}
+		return
+	}
+	queryID := job.MinimaxTaskID
+
 	if err := w.db.UpdateJobStatus(job.TaskID, db.StatusProcessing); err != nil {
 		log.Printf("update job %s to processing: %v", job.TaskID, err)
 		return
-	}
-
-	queryID := job.MinimaxTaskID
-	if queryID == "" {
-		queryID = job.TaskID
 	}
 
 	resp, err := w.client.QueryVideoGeneration(ctx, queryID)
@@ -193,7 +201,18 @@ func (w *Worker) downloadAndSymlink(ctx context.Context, job *db.Job, fileID str
 	}
 
 	if dlResp.BaseResp.StatusCode != 0 {
-		log.Printf("retrieve file %s failed: status_code=%d", fileID, dlResp.BaseResp.StatusCode)
+		errMsg := fmt.Sprintf("retrieve file: status_code=%d status_msg=%s", dlResp.BaseResp.StatusCode, dlResp.BaseResp.StatusMsg)
+		log.Printf("retrieve file %s failed: %s", fileID, errMsg)
+		if failErr := w.db.UpdateJobFailed(job.TaskID, errMsg); failErr != nil {
+			log.Printf("mark job failed after retrieve error %s: %v", job.TaskID, failErr)
+		}
+		return
+	}
+
+	if dlResp.File.DownloadURL == "" {
+		if failErr := w.db.UpdateJobFailed(job.TaskID, "retrieve succeeded but download_url was empty"); failErr != nil {
+			log.Printf("mark job failed (empty download_url) %s: %v", job.TaskID, failErr)
+		}
 		return
 	}
 
@@ -201,11 +220,21 @@ func (w *Worker) downloadAndSymlink(ctx context.Context, job *db.Job, fileID str
 	os.MkdirAll(videoDir, 0755)
 	videoPath := filepath.Join(videoDir, job.TaskID+".mp4")
 
-	if dlResp.File.DownloadURL != "" {
-		if err := w.downloadFile(ctx, dlResp.File.DownloadURL, videoPath); err != nil {
-			log.Printf("download video %s: %v", dlResp.File.DownloadURL, err)
-			return
+	if err := w.downloadFile(ctx, dlResp.File.DownloadURL, videoPath); err != nil {
+		log.Printf("download video %s: %v", dlResp.File.DownloadURL, err)
+		return
+	}
+
+	fi, statErr := os.Stat(videoPath)
+	if statErr != nil || fi.Size() == 0 {
+		msg := "downloaded file missing or empty"
+		if statErr != nil {
+			msg = fmt.Sprintf("downloaded file missing: %v", statErr)
 		}
+		if failErr := w.db.UpdateJobFailed(job.TaskID, msg); failErr != nil {
+			log.Printf("mark job failed after empty download %s: %v", job.TaskID, failErr)
+		}
+		return
 	}
 
 	if err := w.createSymlink(job.SymlinkPath, videoPath); err != nil {
