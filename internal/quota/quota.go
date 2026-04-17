@@ -23,7 +23,7 @@ var (
 	quotaLocName string
 )
 
-// QuotaClockLocation returns the timezone used for 01:05 quota window boundaries.
+// QuotaClockLocation returns the timezone used for 01:15 quota window boundaries.
 // It is loaded once from MM_VIDEO_GEN_QUOTA_TZ (default Australia/Sydney).
 func QuotaClockLocation() *time.Location {
 	quotaLocOnce.Do(func() {
@@ -54,11 +54,11 @@ func QuotaClockZoneName() string {
 }
 
 // periodAnchorInLocation returns the start of the quota window containing now,
-// when interpreting wall time in loc. Each window begins at 01:05 on the clock in loc.
+// when interpreting wall time in loc. Each window begins at 01:15 on the clock in loc.
 func periodAnchorInLocation(now time.Time, loc *time.Location) time.Time {
 	z := now.In(loc)
 	y, m, d := z.Date()
-	todayStart := time.Date(y, m, d, 1, 5, 0, 0, loc)
+	todayStart := time.Date(y, m, d, 1, 15, 0, 0, loc)
 	if z.Before(todayStart) {
 		return todayStart.Add(-24 * time.Hour)
 	}

@@ -52,7 +52,9 @@ func main() {
 	case "cancel":
 		doCancel(os.Args[2:], socketPath)
 	case "defer-failed":
-		doDeferFailed(os.Args[2:], socketPath)
+			doDeferFailed(os.Args[2:], socketPath)
+		case "dashboard":
+			doDashboard(socketPath)
 	case "daemon":
 		doDaemon(os.Args[2:])
 	case "logs":
@@ -71,6 +73,7 @@ func printUsage() {
 
 Usage:
   mm-video-gen queue [--image path_or_URL] "prompt text" ./output/vid.mp4 [--model MiniMax-Hailuo-2.3]
+  mm-video-gen dashboard               (show current queue and quota status)
   mm-video-gen status {job_id}
   mm-video-gen list [pending|completed|failed|all]  (pending = not finished, includes waiting_for_quota)
   mm-video-gen wait {job_id}
@@ -268,7 +271,8 @@ func doQueue(args []string, socketPath string) {
 
 func doStatus(args []string, socketPath string) {
 	if len(args) < 1 {
-		log.Fatal("usage: mm-video-gen status {job_id}")
+		doDashboard(socketPath)
+		return
 	}
 
 	resp := send(socketPath, map[string]interface{}{
@@ -422,4 +426,35 @@ func doLogs() {
 	c.Stdout = os.Stdout
 	c.Stderr = os.Stderr
 	_ = c.Run()
+}
+
+func doDashboard(socketPath string) {
+	resp := send(socketPath, map[string]interface{}{
+		"cmd": "dashboard",
+	})
+	if errMsg, ok := resp["msg"].(string); ok {
+		log.Fatalf("daemon error: %s", errMsg)
+	}
+
+	stats, _ := resp["stats"].(map[string]interface{})
+	pending := int(stats["pending"].(float64))
+	waiting := int(stats["waiting"].(float64))
+
+	quotaMap, _ := resp["quota"].(map[string]interface{})
+	period, _ := quotaMap["period"].(string)
+	usage, _ := quotaMap["usage"].(map[string]interface{})
+	maxQuota := int(quotaMap["max"].(float64))
+	timeToReset, _ := quotaMap["time_to_reset"].(string)
+	timezone, _ := quotaMap["timezone"].(string)
+
+	fmt.Printf("=== MiniMax Video Generation Dashboard ===\n")
+	fmt.Printf("Queue:\n")
+	fmt.Printf("  Pending (ready to submit): %d\n", pending)
+	fmt.Printf("  Waiting for Quota        : %d\n", waiting)
+	fmt.Printf("\nQuota (Period: %s, Timezone: %s):\n", period, timezone)
+	for model, countIf := range usage {
+		count := int(countIf.(float64))
+		fmt.Printf("  %s: %d/%d used\n", model, count, maxQuota)
+	}
+	fmt.Printf("Time until next quota reset: %s\n", timeToReset)
 }

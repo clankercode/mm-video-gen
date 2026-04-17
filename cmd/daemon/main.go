@@ -96,6 +96,8 @@ func buildHandler(database *db.DB, client *api.Client) socket.Handler {
 			return handleWait(database, req)
 		case "defer_failed":
 			return handleDeferFailed(database, req)
+		case "dashboard":
+			return handleDashboard(database, req)
 		default:
 			return map[string]interface{}{"cmd": "error", "msg": fmt.Sprintf("unknown cmd: %s", cmd)}
 		}
@@ -286,5 +288,55 @@ func handleWait(database *db.DB, req map[string]interface{}) map[string]interfac
 		case <-deadline:
 			return map[string]interface{}{"cmd": "error", "msg": "timeout waiting for job"}
 		}
+	}
+}
+
+func handleDashboard(database *db.DB, req map[string]interface{}) map[string]interface{} {
+	jobs, err := database.GetJobsIncompleteDesc()
+	if err != nil {
+		return map[string]interface{}{"cmd": "error", "msg": fmt.Sprintf("get jobs: %v", err)}
+	}
+
+	var pending, waiting int
+	for _, j := range jobs {
+		if j.Status == db.StatusPending {
+			pending++
+		} else if j.Status == db.StatusWaitingForQuota {
+			waiting++
+		}
+	}
+
+	now := time.Now()
+	period := quota.PeriodKey(now)
+
+	models := []string{string(api.ModelHailuo23), string(api.ModelHailuo23Fast)}
+	quotaUsage := make(map[string]int)
+	for _, m := range models {
+		count, _ := database.GetSubmissionCount(m, period)
+		quotaUsage[m] = count
+	}
+
+	loc := quota.QuotaClockLocation()
+	z := now.In(loc)
+	y, m, d := z.Date()
+	reset := time.Date(y, m, d, 1, 15, 0, 0, loc)
+	if z.After(reset) || z.Equal(reset) {
+		reset = reset.Add(24 * time.Hour)
+	}
+	timeToReset := reset.Sub(z).String()
+
+	return map[string]interface{}{
+		"cmd": "dashboard",
+		"stats": map[string]interface{}{
+			"pending": pending,
+			"waiting": waiting,
+		},
+		"quota": map[string]interface{}{
+			"period": period,
+			"usage": quotaUsage,
+			"max": quota.MaxClipsPerModelPerPeriod,
+			"time_to_reset": timeToReset,
+			"timezone": quota.QuotaClockZoneName(),
+		},
 	}
 }
