@@ -410,30 +410,28 @@ func doDaemon(args []string) {
 		}
 		fmt.Printf("Daemon started (user unit mm-video-gen.service; env in ~/.config/mm-video-gen/environment)\n")
 	case "restart":
-		apiKey := os.Getenv("MINIMAX_API_KEY")
-		if apiKey == "" {
-			log.Fatal("MINIMAX_API_KEY is required")
-		}
-		if err := writeDaemonEnvFile(apiKey); err != nil {
-			log.Fatalf("write systemd env file: %v", err)
-		}
 		c := exec.Command("systemctl", "--user", "restart", "mm-video-gen.service")
 		c.Stdout = os.Stdout
 		c.Stderr = os.Stderr
 		if err := c.Run(); err != nil {
 			log.Fatalf("systemctl restart mm-video-gen: %v", err)
 		}
-		fmt.Printf("Daemon restarted (user unit mm-video-gen.service; env in ~/.config/mm-video-gen/environment)\n")
+		fmt.Printf("Daemon restarted\n")
 	case "stop":
 		c := exec.Command("systemctl", "--user", "stop", "mm-video-gen.service")
 		c.Stdout = os.Stdout
 		c.Stderr = os.Stderr
-		_ = c.Run()
+		if err := c.Run(); err != nil {
+			log.Fatalf("systemctl stop mm-video-gen: %v", err)
+		}
+		fmt.Printf("Daemon stopped\n")
 	case "status":
 		c := exec.Command("systemctl", "--user", "status", "mm-video-gen.service")
 		c.Stdout = os.Stdout
 		c.Stderr = os.Stderr
-		_ = c.Run()
+		if err := c.Run(); err != nil {
+			log.Fatalf("systemctl status mm-video-gen: %v", err)
+		}
 	default:
 		log.Fatalf("unknown daemon subcommand: %s", sub)
 	}
