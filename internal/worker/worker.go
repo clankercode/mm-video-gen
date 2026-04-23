@@ -845,18 +845,19 @@ func (w *Worker) submitTTSJob(ctx context.Context, job *db.Job) {
 		return
 	}
 
-	if resp.TaskID == "" {
+	if resp.TaskID == 0 {
 		log.Printf("create TTS job %s: empty task_id in response", job.TaskID)
 		w.db.UpdateJobFailed(job.TaskID, "create succeeded but task_id was empty")
 		return
 	}
 
-	if err := w.db.UpdateJobMinimaxTaskID(job.TaskID, resp.TaskID); err != nil {
+	taskIDStr := strconv.FormatInt(resp.TaskID, 10)
+	if err := w.db.UpdateJobMinimaxTaskID(job.TaskID, taskIDStr); err != nil {
 		log.Printf("store minimax task id for %s: %v", job.TaskID, err)
 		w.db.UpdateJobFailed(job.TaskID, fmt.Sprintf("could not persist provider task_id: %v", err))
 		return
 	}
-	job.MinimaxTaskID = resp.TaskID
+	job.MinimaxTaskID = taskIDStr
 
 	if resp.FileID != 0 {
 		if err := w.db.UpdateJobFileReadyTTS(job.TaskID, strconv.FormatInt(resp.FileID, 10)); err != nil {

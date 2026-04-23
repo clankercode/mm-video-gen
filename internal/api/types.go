@@ -165,8 +165,8 @@ type ImageData struct {
 }
 
 type ImageMeta struct {
-	SuccessCount int `json:"success_count"`
-	FailedCount  int `json:"failed_count"`
+	SuccessCount interface{} `json:"success_count"`
+	FailedCount  interface{} `json:"failed_count"`
 }
 
 type QueryImageResp struct {
@@ -215,11 +215,11 @@ type TTSAudioSetting struct {
 }
 
 type CreateTTSResp struct {
-	TaskID         string   `json:"task_id"`
-	FileID         int64    `json:"file_id,omitempty"`
-	TaskToken      string   `json:"task_token,omitempty"`
+	TaskID          int64    `json:"task_id"`
+	FileID          int64    `json:"file_id,omitempty"`
+	TaskToken       string   `json:"task_token,omitempty"`
 	UsageCharacters int      `json:"usage_characters,omitempty"`
-	BaseResp       BaseResp `json:"base_resp"`
+	BaseResp        BaseResp `json:"base_resp"`
 }
 
 type TTSStatus string
@@ -232,9 +232,9 @@ const (
 )
 
 type QueryTTSResp struct {
-	TaskID   string       `json:"task_id"`
-	Status   TTSStatus    `json:"status"`
-	FileID   int64        `json:"file_id,omitempty"`
+	TaskID   int64         `json:"task_id"`
+	Status   TTSStatus     `json:"status"`
+	FileID   int64         `json:"file_id,omitempty"`
 	BaseResp QueryBaseResp `json:"base_resp"`
 }
 

@@ -311,3 +311,341 @@ func TestRunQuotaPeriodMaintenanceBootstrapWithoutMeta(t *testing.T) {
 		t.Fatalf("meta: got %q", meta)
 	}
 }
+
+func TestInsertAndGetJob_MusicType(t *testing.T) {
+	dir := t.TempDir()
+	database, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	job := &Job{
+		TaskID:      "job-music-test",
+		Prompt:      "a rock song",
+		Model:       "music-2.5",
+		JobType:     JobTypeMusic,
+		AudioFormat: "mp3",
+		SymlinkPath: "/tmp/out.mp3",
+		Status:      StatusPending,
+	}
+	if err := database.InsertJob(job); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := database.GetJobByTaskID("job-music-test")
+	if err != nil || got == nil {
+		t.Fatalf("get job: err=%v job=%v", err, got)
+	}
+	if got.JobType != JobTypeMusic {
+		t.Errorf("job type: got %s want %s", got.JobType, JobTypeMusic)
+	}
+	if got.AudioFormat != "mp3" {
+		t.Errorf("audio format: got %s want mp3", got.AudioFormat)
+	}
+	if got.Model != "music-2.5" {
+		t.Errorf("model: got %s", got.Model)
+	}
+}
+
+func TestInsertAndGetJob_ImageType(t *testing.T) {
+	dir := t.TempDir()
+	database, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	job := &Job{
+		TaskID:      "job-image-test",
+		Prompt:      "a sunset",
+		Model:       "image-01",
+		JobType:     JobTypeImage,
+		SymlinkPath: "/tmp/out.png",
+		Status:      StatusPending,
+	}
+	if err := database.InsertJob(job); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := database.GetJobByTaskID("job-image-test")
+	if err != nil || got == nil {
+		t.Fatalf("get job: err=%v job=%v", err, got)
+	}
+	if got.JobType != JobTypeImage {
+		t.Errorf("job type: got %s want %s", got.JobType, JobTypeImage)
+	}
+}
+
+func TestInsertAndGetJob_TTSType(t *testing.T) {
+	dir := t.TempDir()
+	database, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	job := &Job{
+		TaskID:      "job-tts-test",
+		Prompt:      "hello world",
+		Model:       "speech-02-hd",
+		JobType:     JobTypeTTS,
+		SymlinkPath: "/tmp/out.mp3",
+		Status:      StatusPending,
+	}
+	if err := database.InsertJob(job); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := database.GetJobByTaskID("job-tts-test")
+	if err != nil || got == nil {
+		t.Fatalf("get job: err=%v job=%v", err, got)
+	}
+	if got.JobType != JobTypeTTS {
+		t.Errorf("job type: got %s want %s", got.JobType, JobTypeTTS)
+	}
+}
+
+func TestUpdateJobFileReadyTTS(t *testing.T) {
+	dir := t.TempDir()
+	database, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	job := &Job{
+		TaskID:      "job-tts-file",
+		Prompt:      "test",
+		Model:       "speech-02-hd",
+		JobType:     JobTypeTTS,
+		SymlinkPath: "/tmp/out.mp3",
+		Status:      StatusQueueing,
+	}
+	if err := database.InsertJob(job); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := database.UpdateJobFileReadyTTS("job-tts-file", "file-456"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := database.GetJobByTaskID("job-tts-file")
+	if err != nil || got == nil {
+		t.Fatal(err)
+	}
+	if got.FileID != "file-456" {
+		t.Errorf("file id: got %s", got.FileID)
+	}
+}
+
+func TestUpdateJobFileReadyMusic(t *testing.T) {
+	dir := t.TempDir()
+	database, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	job := &Job{
+		TaskID:      "job-music-file",
+		Prompt:      "test",
+		Model:       "music-2.5",
+		JobType:     JobTypeMusic,
+		SymlinkPath: "/tmp/out.mp3",
+		Status:      StatusQueueing,
+	}
+	if err := database.InsertJob(job); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := database.UpdateJobFileReadyMusic("job-music-file", "file-789", "mp3"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := database.GetJobByTaskID("job-music-file")
+	if err != nil || got == nil {
+		t.Fatal(err)
+	}
+	if got.FileID != "file-789" {
+		t.Errorf("file id: got %s", got.FileID)
+	}
+	if got.AudioFormat != "mp3" {
+		t.Errorf("audio format: got %s", got.AudioFormat)
+	}
+}
+
+func TestGetIncompleteJobs_ReturnsCorrectJobTypes(t *testing.T) {
+	dir := t.TempDir()
+	database, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	jobs := []*Job{
+		{TaskID: "video-1", Prompt: "v", Model: "MiniMax-Hailuo-2.3-Fast", JobType: JobTypeVideo, SymlinkPath: "/tmp/v.mp4", Status: StatusPending},
+		{TaskID: "music-1", Prompt: "m", Model: "music-2.5", JobType: JobTypeMusic, SymlinkPath: "/tmp/m.mp3", Status: StatusPending},
+		{TaskID: "image-1", Prompt: "i", Model: "image-01", JobType: JobTypeImage, SymlinkPath: "/tmp/i.png", Status: StatusPending},
+		{TaskID: "tts-1", Prompt: "t", Model: "speech-02-hd", JobType: JobTypeTTS, SymlinkPath: "/tmp/t.mp3", Status: StatusPending},
+		{TaskID: "completed-1", Prompt: "c", Model: "MiniMax-Hailuo-2.3-Fast", JobType: JobTypeVideo, SymlinkPath: "/tmp/c.mp4", Status: StatusCompleted},
+	}
+	for _, j := range jobs {
+		if err := database.InsertJob(j); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	incomplete, err := database.GetIncompleteJobs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(incomplete) != 4 {
+		t.Errorf("incomplete count: got %d want 4", len(incomplete))
+	}
+
+	found := make(map[string]bool)
+	for _, j := range incomplete {
+		found[j.TaskID] = true
+	}
+	for _, id := range []string{"video-1", "music-1", "image-1", "tts-1"} {
+		if !found[id] {
+			t.Errorf("expected incomplete job %s not found", id)
+		}
+	}
+	if found["completed-1"] {
+		t.Errorf("completed-1 should not be in incomplete list")
+	}
+}
+
+func TestJobTypeConstants(t *testing.T) {
+	if JobTypeVideo != "video" {
+		t.Errorf("JobTypeVideo: got %s", JobTypeVideo)
+	}
+	if JobTypeMusic != "music" {
+		t.Errorf("JobTypeMusic: got %s", JobTypeMusic)
+	}
+	if JobTypeImage != "image" {
+		t.Errorf("JobTypeImage: got %s", JobTypeImage)
+	}
+	if JobTypeTTS != "tts" {
+		t.Errorf("JobTypeTTS: got %s", JobTypeTTS)
+	}
+}
+
+func TestEnsureJobTypeColumn_DoesNotAlterExistingJobs(t *testing.T) {
+	dir := t.TempDir()
+	database, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	job := &Job{
+		TaskID:      "existing-video",
+		Prompt:      "test",
+		Model:       "MiniMax-Hailuo-2.3-Fast",
+		JobType:     JobTypeVideo,
+		SymlinkPath: "/tmp/v.mp4",
+		Status:      StatusPending,
+	}
+	if err := database.InsertJob(job); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := database.GetJobByTaskID("existing-video")
+	if err != nil || got == nil {
+		t.Fatal(err)
+	}
+	if got.JobType != JobTypeVideo {
+		t.Errorf("job type: got %s", got.JobType)
+	}
+}
+
+func TestUpdateJobFailed_WithMinimaxTaskID(t *testing.T) {
+	dir := t.TempDir()
+	database, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	job := &Job{
+		TaskID:         "job-failed-1",
+		Prompt:         "test",
+		Model:          "music-2.5",
+		JobType:        JobTypeMusic,
+		SymlinkPath:    "/tmp/m.mp3",
+		Status:         StatusQueueing,
+		MinimaxTaskID:  "remote-123",
+	}
+	if err := database.InsertJob(job); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := database.UpdateJobFailed("job-failed-1", "api error"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := database.GetJobByTaskID("job-failed-1")
+	if err != nil || got == nil {
+		t.Fatal(err)
+	}
+	if got.Status != StatusFailed {
+		t.Errorf("status: got %s", got.Status)
+	}
+	if got.ErrorMsg != "api error" {
+		t.Errorf("error msg: got %s", got.ErrorMsg)
+	}
+}
+
+func TestMusicCoverJob_RoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	database, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	job := &Job{
+		TaskID:      "job-cover-1",
+		Prompt:      "make it acoustic",
+		Model:       "music-cover",
+		JobType:     JobTypeMusic,
+		SymlinkPath: "/tmp/cover.mp3",
+		Status:      StatusPending,
+	}
+	if err := database.InsertJob(job); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := database.UpdateJobMinimaxTaskID("job-cover-1", "cover-task-xyz"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := database.UpdateJobStatus("job-cover-1", StatusQueueing); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := database.UpdateJobFileReadyMusic("job-cover-1", "cover-file-123", "mp3"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := database.UpdateJobMarkCompleted("job-cover-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := database.GetJobByTaskID("job-cover-1")
+	if err != nil || got == nil {
+		t.Fatal(err)
+	}
+	if got.Status != StatusCompleted {
+		t.Errorf("status: got %s", got.Status)
+	}
+	if got.FileID != "cover-file-123" {
+		t.Errorf("file id: got %s", got.FileID)
+	}
+	if got.AudioFormat != "mp3" {
+		t.Errorf("audio format: got %s", got.AudioFormat)
+	}
+}
