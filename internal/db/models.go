@@ -17,6 +17,15 @@ const (
 	StatusCancelled       JobStatus = "cancelled"
 )
 
+type JobType string
+
+const (
+	JobTypeVideo JobType = "video"
+	JobTypeMusic JobType = "music"
+	JobTypeImage JobType = "image"
+	JobTypeTTS   JobType = "tts"
+)
+
 type Job struct {
 	ID             int64      `json:"id"`
 	TaskID         string     `json:"task_id"`
@@ -36,4 +45,6 @@ type Job struct {
 	UpdatedAt      time.Time  `json:"updated_at"`
 	CompletedAt    *time.Time `json:"completed_at,omitempty"`
 	ExpiresAt      time.Time  `json:"expires_at"`
+	JobType        JobType    `json:"job_type"`
+	AudioFormat    string     `json:"audio_format,omitempty"`
 }

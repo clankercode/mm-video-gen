@@ -43,7 +43,7 @@ func main() {
 	defer database.Close()
 
 	client := api.NewClient(apiKey)
-	w := worker.New(client, database)
+	w := worker.New(client, database, apiKey)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -120,14 +120,30 @@ func handleEnqueue(database *db.DB, req map[string]interface{}) map[string]inter
         }
 
 	model, _ := req["model"].(string)
-	if model == "" {
-		model = string(api.ModelHailuo23Fast)
+	jobType, _ := req["job_type"].(string)
+	if jobType == "" {
+		jobType = "video"
+	}
+
+	switch db.JobType(jobType) {
+	case db.JobTypeVideo:
+		if model == "" {
+			model = string(api.ModelHailuo23Fast)
+		}
+	case db.JobTypeMusic:
+		if model != string(api.ModelMusic25) && model != string(api.ModelMusic26) {
+			log.Printf("model %q not recognized for music, defaulting to music-2.5", model)
+			model = string(api.ModelMusic25)
+		}
+	default:
+		return map[string]interface{}{"cmd": "error", "msg": fmt.Sprintf("unsupported job_type: %s", jobType)}
 	}
 
 	job := &db.Job{
 		TaskID:      fmt.Sprintf("job-%d", time.Now().UnixNano()),
 		Prompt:      prompt,
 		Model:       model,
+		JobType:     db.JobType(jobType),
 		Duration:    6,
 		Resolution:  "768P",
 		SymlinkPath: symlinkPath,

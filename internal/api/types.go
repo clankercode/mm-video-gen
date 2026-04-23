@@ -99,6 +99,40 @@ const (
 	StatusFail       VideoTaskStatus = "Fail"
 )
 
+type MusicModel string
+
+const (
+	ModelMusic25 MusicModel = "music-2.5"
+	ModelMusic26 MusicModel = "music-2.6"
+)
+
+type CreateMusicReq struct {
+	Model    MusicModel `json:"model"`
+	Prompt   string     `json:"prompt"`
+	Lyrics   string     `json:"lyrics,omitempty"`
+	Callback string     `json:"callback_url,omitempty"`
+}
+
+type CreateMusicResp struct {
+	TaskID   string   `json:"task_id"`
+	BaseResp BaseResp `json:"base_resp"`
+}
+
+type QueryMusicResp struct {
+	TaskID      string          `json:"task_id"`
+	Status      MusicTaskStatus `json:"status"`
+	FileID      string          `json:"file_id,omitempty"`
+	AudioFormat string          `json:"audio_format,omitempty"`
+	BaseResp    QueryBaseResp   `json:"base_resp"`
+}
+
+type MusicTaskStatus int
+
+const (
+	MusicStatusProcessing MusicTaskStatus = 1
+	MusicStatusSuccess   MusicTaskStatus = 2
+)
+
 type APILogEntry struct {
 	Timestamp time.Time   `json:"timestamp"`
 	Method    string      `json:"method"`

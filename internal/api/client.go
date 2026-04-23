@@ -122,6 +122,69 @@ func (c *Client) RetrieveFile(ctx context.Context, fileID int64) (*DownloadResp,
 	return &dlResp, nil
 }
 
+func (c *Client) CreateMusicGeneration(ctx context.Context, req CreateMusicReq) (*CreateMusicResp, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("marshal create req: %w", err)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/v1/music_generation", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.HTTPClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("do request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read body: %w", err)
+	}
+
+	var createResp CreateMusicResp
+	if err := json.Unmarshal(respBody, &createResp); err != nil {
+		return nil, fmt.Errorf("unmarshal create resp: %w", err)
+	}
+
+	c.logAPI("POST", "/v1/music_generation", req, createResp, resp.StatusCode)
+
+	return &createResp, nil
+}
+
+func (c *Client) QueryMusicGeneration(ctx context.Context, taskID string) (*QueryMusicResp, error) {
+	endpoint := fmt.Sprintf("/v1/query/music_generation?task_id=%s", url.QueryEscape(taskID))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
+
+	resp, err := c.HTTPClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("do request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read body: %w", err)
+	}
+
+	var queryResp QueryMusicResp
+	if err := json.Unmarshal(respBody, &queryResp); err != nil {
+		return nil, fmt.Errorf("unmarshal query resp: %w", err)
+	}
+
+	c.logAPI("GET", endpoint, nil, queryResp, resp.StatusCode)
+
+	return &queryResp, nil
+}
+
 func (c *Client) logAPI(method, endpoint string, req, resp interface{}, statusCode int) {
 	dir := c.logDir(method, endpoint)
 	if dir == "" {

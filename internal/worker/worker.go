@@ -20,12 +20,18 @@ import (
 const InterCallSleep = 12 * time.Second
 
 type Worker struct {
-	client *api.Client
-	db     *db.DB
+	client       *api.Client
+	db           *db.DB
+	quotaTracker *quota.Tracker
 }
 
-func New(client *api.Client, database *db.DB) *Worker {
-	return &Worker{client: client, db: database}
+func New(client *api.Client, database *db.DB, apiKey string) *Worker {
+	w := &Worker{client: client, db: database}
+	w.quotaTracker = quota.NewTracker(database, apiKey)
+	if err := w.quotaTracker.LoadState(); err != nil {
+		log.Printf("load quota state: %v", err)
+	}
+	return w
 }
 
 func (w *Worker) Run(ctx context.Context) error {
@@ -60,6 +66,9 @@ func (w *Worker) Run(ctx context.Context) error {
 			if err := w.db.RunQuotaPeriodMaintenance(quota.PeriodKey(time.Now())); err != nil {
 				log.Printf("quota period maintenance: %v", err)
 			}
+			if err := w.quotaTracker.CheckAndUpdate(ctx); err != nil {
+				log.Printf("quota tracker update: %v", err)
+			}
 			jobs, err := w.db.GetIncompleteJobs()
 			if err != nil {
 				log.Printf("get incomplete jobs: %v", err)
@@ -75,34 +84,60 @@ func (w *Worker) Run(ctx context.Context) error {
 func (w *Worker) processJob(ctx context.Context, job *db.Job) {
 	switch job.Status {
 	case db.StatusPending, db.StatusWaitingForQuota:
-		w.submitJob(ctx, job)
+		w.submitJobByType(ctx, job)
 	case db.StatusQueueing:
-		// Resume create path if we never persisted a provider task_id (e.g. crash between MiniMax responses during WebP→PNG retry).
 		if job.MinimaxTaskID == "" {
-			w.submitJob(ctx, job)
+			w.submitJobByType(ctx, job)
 		} else {
-			w.pollJob(ctx, job)
+			w.pollJobByType(ctx, job)
 		}
 	case db.StatusProcessing:
 		if job.FileID != "" {
-			w.downloadAndSymlink(ctx, job, job.FileID)
+			w.downloadByType(ctx, job)
 		} else {
-			w.pollJob(ctx, job)
+			w.pollJobByType(ctx, job)
 		}
 	}
 }
 
+func (w *Worker) submitJobByType(ctx context.Context, job *db.Job) {
+	switch job.JobType {
+	case db.JobTypeVideo, "":
+		w.submitJob(ctx, job)
+	case db.JobTypeMusic:
+		w.submitMusicJob(ctx, job)
+	default:
+		log.Printf("unsupported job type %s for job %s", job.JobType, job.TaskID)
+	}
+}
+
+func (w *Worker) pollJobByType(ctx context.Context, job *db.Job) {
+	switch job.JobType {
+	case db.JobTypeVideo, "":
+		w.pollJob(ctx, job)
+	case db.JobTypeMusic:
+		w.pollMusicJob(ctx, job)
+	default:
+		log.Printf("unsupported job type %s for job %s", job.JobType, job.TaskID)
+	}
+}
+
+func (w *Worker) downloadByType(ctx context.Context, job *db.Job) {
+	switch job.JobType {
+	case db.JobTypeVideo, "":
+		w.downloadAndSymlink(ctx, job, job.FileID)
+	case db.JobTypeMusic:
+		w.downloadAndSymlinkMusic(ctx, job, job.FileID)
+	default:
+		log.Printf("unsupported job type %s for job %s", job.JobType, job.TaskID)
+	}
+}
+
 func (w *Worker) submitJob(ctx context.Context, job *db.Job) {
-	periodKey := quota.PeriodKey(time.Now())
 	if quota.ModelHasDailyCap(job.Model) {
-		n, err := w.db.GetSubmissionCount(job.Model, periodKey)
-		if err != nil {
-			log.Printf("submission quota read job %s: %v", job.TaskID, err)
-			return
-		}
-		if n >= quota.MaxClipsPerModelPerPeriod {
-			msg := fmt.Sprintf("local daily submission cap (%d/%s window for %s in %s) reached; will retry after next quota window (~01:05 in that zone)",
-				quota.MaxClipsPerModelPerPeriod, periodKey, job.Model, quota.QuotaClockZoneName())
+		allowed, remaining := w.quotaTracker.CheckQuota(job.Model)
+		if !allowed {
+			msg := fmt.Sprintf("quota exhausted (%s), API reports %d remaining", job.Model, remaining)
 			if err := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); err != nil {
 				log.Printf("mark job %s waiting_for_quota: %v", job.TaskID, err)
 			}
@@ -203,7 +238,7 @@ func (w *Worker) submitJob(ctx context.Context, job *db.Job) {
 	job.MinimaxTaskID = resp.TaskID
 
 	if quota.ModelHasDailyCap(job.Model) {
-		if err := w.db.IncrementSubmissionCount(job.Model, periodKey); err != nil {
+		if err := w.db.IncrementSubmissionCount(job.Model, quota.PeriodKey(time.Now())); err != nil {
 			log.Printf("increment submission quota for job %s: %v", job.TaskID, err)
 		}
 	}
@@ -383,4 +418,211 @@ func (w *Worker) createSymlink(symlinkPath, videoPath string) error {
 
 	_ = os.Remove(absSymlink)
 	return os.Symlink(videoPath, absSymlink)
+}
+
+func (w *Worker) submitMusicJob(ctx context.Context, job *db.Job) {
+	if quota.ModelHasDailyCap(job.Model) {
+		allowed, remaining := w.quotaTracker.CheckQuota(job.Model)
+		if !allowed {
+			msg := fmt.Sprintf("quota exhausted (%s), API reports %d remaining", job.Model, remaining)
+			if err := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); err != nil {
+				log.Printf("mark job %s waiting_for_quota: %v", job.TaskID, err)
+			}
+			return
+		}
+	}
+
+	if err := w.db.UpdateJobStatus(job.TaskID, db.StatusQueueing); err != nil {
+		log.Printf("update job %s to queueing: %v", job.TaskID, err)
+		return
+	}
+
+	createReq := api.CreateMusicReq{
+		Model:  api.MusicModel(job.Model),
+		Prompt: job.Prompt,
+	}
+
+	resp, err := w.client.CreateMusicGeneration(ctx, createReq)
+	if err != nil {
+		log.Printf("create music job %s: %v", job.TaskID, err)
+		if quota.ModelHasDailyCap(job.Model) && quota.NetworkErrSuggestsQuota(err) {
+			msg := fmt.Sprintf("quota signal from transport: %v", err)
+			if derr := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); derr != nil {
+				log.Printf("mark job %s waiting_for_quota: %v", job.TaskID, derr)
+			}
+			return
+		}
+		if revertErr := w.db.UpdateJobStatus(job.TaskID, db.StatusPending); revertErr != nil {
+			log.Printf("revert job %s to pending: %v", job.TaskID, revertErr)
+		}
+		return
+	}
+
+	if resp.BaseResp.StatusCode != 0 {
+		errMsg := fmt.Sprintf("status_code=%d status_msg=%s", resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg)
+		if quota.ModelHasDailyCap(job.Model) && quota.IsAPISubmissionQuotaExhausted(resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg) {
+			msg := fmt.Sprintf("quota or rate limit: %s", errMsg)
+			if err := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); err != nil {
+				log.Printf("mark job %s waiting_for_quota: %v", job.TaskID, err)
+			}
+			return
+		}
+		log.Printf("create music job %s failed: %s", job.TaskID, errMsg)
+		w.db.UpdateJobFailed(job.TaskID, errMsg)
+		return
+	}
+
+	if resp.TaskID == "" {
+		log.Printf("create music job %s: empty task_id in response", job.TaskID)
+		w.db.UpdateJobFailed(job.TaskID, "create succeeded but task_id was empty")
+		return
+	}
+
+	if err := w.db.UpdateJobMinimaxTaskID(job.TaskID, resp.TaskID); err != nil {
+		log.Printf("store minimax task id for %s: %v", job.TaskID, err)
+		if failErr := w.db.UpdateJobFailed(job.TaskID, fmt.Sprintf("could not persist provider task_id: %v", err)); failErr != nil {
+			log.Printf("mark job failed after persist error %s: %v", job.TaskID, failErr)
+		}
+		return
+	}
+	job.MinimaxTaskID = resp.TaskID
+
+	if quota.ModelHasDailyCap(job.Model) {
+		if err := w.db.IncrementSubmissionCount(job.Model, quota.PeriodKey(time.Now())); err != nil {
+			log.Printf("increment submission quota for job %s: %v", job.TaskID, err)
+		}
+	}
+
+	w.pollMusicJob(ctx, job)
+	time.Sleep(InterCallSleep)
+}
+
+func (w *Worker) pollMusicJob(ctx context.Context, job *db.Job) {
+	if job.MinimaxTaskID == "" {
+		msg := "missing provider task_id in database"
+		if err := w.db.UpdateJobFailed(job.TaskID, msg); err != nil {
+			log.Printf("mark job failed (no minimax id) %s: %v", job.TaskID, err)
+		}
+		return
+	}
+
+	if err := w.db.UpdateJobStatus(job.TaskID, db.StatusProcessing); err != nil {
+		log.Printf("update job %s to processing: %v", job.TaskID, err)
+		return
+	}
+
+	resp, err := w.client.QueryMusicGeneration(ctx, job.MinimaxTaskID)
+	if err != nil {
+		log.Printf("query music job %s: %v", job.TaskID, err)
+		time.Sleep(InterCallSleep)
+		return
+	}
+
+	if resp.BaseResp.StatusCode != 0 {
+		errMsg := fmt.Sprintf("status_code=%d status_msg=%s", resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg)
+		if quota.ModelHasDailyCap(job.Model) && quota.IsAPISubmissionQuotaExhausted(resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg) {
+			log.Printf("query music job %s: %s (will retry)", job.TaskID, errMsg)
+			time.Sleep(InterCallSleep)
+			return
+		}
+		log.Printf("query music job %s failed: %s", job.TaskID, errMsg)
+		w.db.UpdateJobFailed(job.TaskID, errMsg)
+		return
+	}
+
+	switch resp.Status {
+	case api.MusicStatusSuccess:
+		if resp.FileID == "" {
+			w.db.UpdateJobFailed(job.TaskID, "success but no file_id returned")
+			return
+		}
+		audioFormat := resp.AudioFormat
+		if audioFormat == "" {
+			audioFormat = "mp3"
+		}
+		if err := w.db.UpdateJobFileReadyMusic(job.TaskID, resp.FileID, audioFormat); err != nil {
+			log.Printf("update job music file metadata %s: %v", job.TaskID, err)
+			return
+		}
+		job.FileID = resp.FileID
+		job.AudioFormat = audioFormat
+		w.downloadAndSymlinkMusic(ctx, job, resp.FileID)
+	case api.MusicStatusProcessing:
+		time.Sleep(InterCallSleep)
+	default:
+		log.Printf("unknown music status for job %s: %v", job.TaskID, resp.Status)
+	}
+}
+
+func (w *Worker) downloadAndSymlinkMusic(ctx context.Context, job *db.Job, fileID string) {
+	fid, err := strconv.ParseInt(fileID, 10, 64)
+	if err != nil {
+		log.Printf("parse file_id %s: %v", fileID, err)
+		w.db.UpdateJobFailed(job.TaskID, fmt.Sprintf("invalid file_id: %v", err))
+		return
+	}
+
+	dlResp, err := w.client.RetrieveFile(ctx, fid)
+	if err != nil {
+		log.Printf("retrieve music file %s: %v", fileID, err)
+		return
+	}
+
+	if dlResp.BaseResp.StatusCode != 0 {
+		errMsg := fmt.Sprintf("retrieve file: status_code=%d status_msg=%s", dlResp.BaseResp.StatusCode, dlResp.BaseResp.StatusMsg)
+		if quota.ModelHasDailyCap(job.Model) && quota.IsAPISubmissionQuotaExhausted(dlResp.BaseResp.StatusCode, dlResp.BaseResp.StatusMsg) {
+			log.Printf("retrieve music file %s: %s (will retry)", fileID, errMsg)
+			time.Sleep(InterCallSleep)
+			return
+		}
+		log.Printf("retrieve music file %s failed: %s", fileID, errMsg)
+		if failErr := w.db.UpdateJobFailed(job.TaskID, errMsg); failErr != nil {
+			log.Printf("mark job failed after retrieve error %s: %v", job.TaskID, failErr)
+		}
+		return
+	}
+
+	if dlResp.File.DownloadURL == "" {
+		if failErr := w.db.UpdateJobFailed(job.TaskID, "retrieve succeeded but download_url was empty"); failErr != nil {
+			log.Printf("mark job failed (empty download_url) %s: %v", job.TaskID, failErr)
+		}
+		return
+	}
+
+	ext := job.AudioFormat
+	if ext == "" {
+		ext = "mp3"
+	}
+	musicDir := os.ExpandEnv("$HOME/.local/share/mm-video-gen/music")
+	os.MkdirAll(musicDir, 0755)
+	musicPath := filepath.Join(musicDir, job.TaskID+"."+ext)
+
+	if err := w.downloadFile(ctx, dlResp.File.DownloadURL, musicPath); err != nil {
+		log.Printf("download music %s: %v", dlResp.File.DownloadURL, err)
+		return
+	}
+
+	fi, statErr := os.Stat(musicPath)
+	if statErr != nil || fi.Size() == 0 {
+		msg := "downloaded file missing or empty"
+		if statErr != nil {
+			msg = fmt.Sprintf("downloaded file missing: %v", statErr)
+		}
+		if failErr := w.db.UpdateJobFailed(job.TaskID, msg); failErr != nil {
+			log.Printf("mark job failed after empty download %s: %v", job.TaskID, failErr)
+		}
+		return
+	}
+
+	if err := w.createSymlink(job.SymlinkPath, musicPath); err != nil {
+		log.Printf("create symlink %s -> %s: %v", job.SymlinkPath, musicPath, err)
+		return
+	}
+
+	if err := w.db.UpdateJobMarkCompleted(job.TaskID); err != nil {
+		log.Printf("mark job completed %s: %v", job.TaskID, err)
+		return
+	}
+
+	log.Printf("job %s completed: %s -> %s", job.TaskID, musicPath, job.SymlinkPath)
 }

@@ -37,6 +37,15 @@ func Open(dir string) (*DB, error) {
 	if err := db.ensureQuotaTables(); err != nil {
 		return nil, err
 	}
+	if err := db.ensureQuotaStateTable(); err != nil {
+		return nil, err
+	}
+	if err := db.ensureJobTypeColumn(); err != nil {
+		return nil, err
+	}
+	if err := db.ensureAudioFormatColumn(); err != nil {
+		return nil, err
+	}
 	return db, nil
 }
 
@@ -84,6 +93,21 @@ func (db *DB) ensureMinimaxTaskIDColumn() error {
 	return nil
 }
 
+func (db *DB) ensureFirstFrameWebpColumn() error {
+	var n int
+	err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('jobs') WHERE name = 'first_frame_image_webp'`).Scan(&n)
+	if err != nil {
+		return fmt.Errorf("pragma jobs: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := db.Exec(`ALTER TABLE jobs ADD COLUMN first_frame_image_webp BLOB`); err != nil {
+		return fmt.Errorf("add first_frame_image_webp: %w", err)
+	}
+	return nil
+}
+
 func (db *DB) ensureQuotaTables() error {
 	_, err := db.Exec(`
 	CREATE TABLE IF NOT EXISTS worker_meta (
@@ -100,17 +124,47 @@ func (db *DB) ensureQuotaTables() error {
 	return err
 }
 
-func (db *DB) ensureFirstFrameWebpColumn() error {
+func (db *DB) ensureQuotaStateTable() error {
+	_, err := db.Exec(`
+	CREATE TABLE IF NOT EXISTS quota_state (
+		model              TEXT PRIMARY KEY,
+		period_5h_used     INTEGER NOT NULL DEFAULT 0,
+		period_5h_limit    INTEGER NOT NULL DEFAULT 0,
+		period_5h_reset_at DATETIME,
+		period_wk_used     INTEGER NOT NULL DEFAULT 0,
+		period_wk_limit    INTEGER NOT NULL DEFAULT 0,
+		period_wk_reset_at DATETIME,
+		last_fetched       DATETIME
+	)`)
+	return err
+}
+
+func (db *DB) ensureJobTypeColumn() error {
 	var n int
-	err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('jobs') WHERE name = 'first_frame_image_webp'`).Scan(&n)
+	err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('jobs') WHERE name = 'job_type'`).Scan(&n)
 	if err != nil {
 		return fmt.Errorf("pragma jobs: %w", err)
 	}
 	if n > 0 {
 		return nil
 	}
-	if _, err := db.Exec(`ALTER TABLE jobs ADD COLUMN first_frame_image_webp BLOB`); err != nil {
-		return fmt.Errorf("add first_frame_image_webp: %w", err)
+	if _, err := db.Exec(`ALTER TABLE jobs ADD COLUMN job_type TEXT NOT NULL DEFAULT 'video'`); err != nil {
+		return fmt.Errorf("add job_type: %w", err)
+	}
+	return nil
+}
+
+func (db *DB) ensureAudioFormatColumn() error {
+	var n int
+	err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('jobs') WHERE name = 'audio_format'`).Scan(&n)
+	if err != nil {
+		return fmt.Errorf("pragma jobs: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := db.Exec(`ALTER TABLE jobs ADD COLUMN audio_format TEXT`); err != nil {
+		return fmt.Errorf("add audio_format: %w", err)
 	}
 	return nil
 }
@@ -120,9 +174,9 @@ func (db *DB) InsertJob(job *Job) error {
 	job.UpdatedAt = job.CreatedAt
 	job.ExpiresAt = job.CreatedAt.Add(30 * 24 * time.Hour)
 	result, err := db.Exec(
-		`INSERT INTO jobs (task_id, prompt, model, duration, resolution, symlink_path, first_frame_image_webp, status, created_at, updated_at, expires_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		job.TaskID, job.Prompt, job.Model, job.Duration, job.Resolution, job.SymlinkPath, nullableBytes(job.FirstFrameWebp), job.Status, job.CreatedAt, job.UpdatedAt, job.ExpiresAt,
+		`INSERT INTO jobs (task_id, prompt, model, duration, resolution, symlink_path, first_frame_image_webp, status, created_at, updated_at, expires_at, job_type, audio_format)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		job.TaskID, job.Prompt, job.Model, job.Duration, job.Resolution, job.SymlinkPath, nullableBytes(job.FirstFrameWebp), job.Status, job.CreatedAt, job.UpdatedAt, job.ExpiresAt, job.JobType, nullableString(job.AudioFormat),
 	)
 	if err != nil {
 		return fmt.Errorf("insert job: %w", err)
@@ -142,15 +196,24 @@ func nullableBytes(b []byte) interface{} {
 	return b
 }
 
+func nullableString(s string) interface{} {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
 func (db *DB) GetJobByTaskID(taskID string) (*Job, error) {
 	job := &Job{}
 	var firstFrame []byte
 	err := db.QueryRow(
 		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, first_frame_image_webp, status,
-		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at
+		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at,
+		        COALESCE(job_type, 'video'), COALESCE(audio_format, '')
 		 FROM jobs WHERE task_id = ?`, taskID,
 	).Scan(&job.ID, &job.TaskID, &job.MinimaxTaskID, &job.Prompt, &job.Model, &job.Duration, &job.Resolution, &job.SymlinkPath, &firstFrame, &job.Status,
 		&job.FileID, &job.VideoWidth, &job.VideoHeight, &job.ErrorMsg, &job.CreatedAt, &job.UpdatedAt, &job.CompletedAt, &job.ExpiresAt,
+		&job.JobType, &job.AudioFormat,
 	)
 	job.FirstFrameWebp = cloneBytes(firstFrame)
 	if err == sql.ErrNoRows {
@@ -167,10 +230,12 @@ func (db *DB) GetJobByID(id int64) (*Job, error) {
 	var firstFrame []byte
 	err := db.QueryRow(
 		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, first_frame_image_webp, status,
-		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at
+		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at,
+		        COALESCE(job_type, 'video'), COALESCE(audio_format, '')
 		 FROM jobs WHERE id = ?`, id,
 	).Scan(&job.ID, &job.TaskID, &job.MinimaxTaskID, &job.Prompt, &job.Model, &job.Duration, &job.Resolution, &job.SymlinkPath, &firstFrame, &job.Status,
 		&job.FileID, &job.VideoWidth, &job.VideoHeight, &job.ErrorMsg, &job.CreatedAt, &job.UpdatedAt, &job.CompletedAt, &job.ExpiresAt,
+		&job.JobType, &job.AudioFormat,
 	)
 	job.FirstFrameWebp = cloneBytes(firstFrame)
 	if err == sql.ErrNoRows {
@@ -211,6 +276,14 @@ func (db *DB) UpdateJobFileReady(clientTaskID, fileID string, width, height int)
 	_, err := db.Exec(
 		`UPDATE jobs SET file_id = ?, video_width = ?, video_height = ?, updated_at = ? WHERE task_id = ?`,
 		fileID, width, height, time.Now().UTC(), clientTaskID,
+	)
+	return err
+}
+
+func (db *DB) UpdateJobFileReadyMusic(clientTaskID, fileID, audioFormat string) error {
+	_, err := db.Exec(
+		`UPDATE jobs SET file_id = ?, audio_format = ?, updated_at = ? WHERE task_id = ?`,
+		fileID, audioFormat, time.Now().UTC(), clientTaskID,
 	)
 	return err
 }
@@ -356,7 +429,8 @@ func (db *DB) UpdateJobCancelled(taskID string) error {
 func (db *DB) GetIncompleteJobs() ([]*Job, error) {
 	rows, err := db.Query(
 		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, first_frame_image_webp, status,
-		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at
+		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at,
+		        COALESCE(job_type, 'video'), COALESCE(audio_format, '')
 		 FROM jobs WHERE status IN ('pending', 'queueing', 'processing', 'waiting_for_quota') ORDER BY created_at ASC`,
 	)
 	if err != nil {
@@ -369,7 +443,8 @@ func (db *DB) GetIncompleteJobs() ([]*Job, error) {
 func (db *DB) GetJobsIncompleteDesc() ([]*Job, error) {
 	rows, err := db.Query(
 		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, first_frame_image_webp, status,
-		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at
+		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at,
+		        COALESCE(job_type, 'video'), COALESCE(audio_format, '')
 		 FROM jobs WHERE status IN ('pending', 'queueing', 'processing', 'waiting_for_quota') ORDER BY created_at DESC`,
 	)
 	if err != nil {
@@ -382,7 +457,8 @@ func (db *DB) GetJobsIncompleteDesc() ([]*Job, error) {
 func (db *DB) GetJobsByStatus(status JobStatus) ([]*Job, error) {
 	rows, err := db.Query(
 		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, first_frame_image_webp, status,
-		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at
+		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at,
+		        COALESCE(job_type, 'video'), COALESCE(audio_format, '')
 		 FROM jobs WHERE status = ? ORDER BY created_at DESC`, status,
 	)
 	if err != nil {
@@ -395,7 +471,8 @@ func (db *DB) GetJobsByStatus(status JobStatus) ([]*Job, error) {
 func (db *DB) GetAllJobs() ([]*Job, error) {
 	rows, err := db.Query(
 		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, first_frame_image_webp, status,
-		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at
+		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at,
+		        COALESCE(job_type, 'video'), COALESCE(audio_format, '')
 		 FROM jobs ORDER BY created_at DESC LIMIT 100`,
 	)
 	if err != nil {
@@ -417,6 +494,71 @@ func (db *DB) ExpireOldJobs() (int64, error) {
 	return result.RowsAffected()
 }
 
+type QuotaState struct {
+	Model          string
+	Period5hUsed  int64
+	Period5hLimit  int64
+	Period5hReset  time.Time
+	PeriodWkUsed  int64
+	PeriodWkLimit  int64
+	PeriodWkReset  time.Time
+	LastFetched    time.Time
+}
+
+func (db *DB) UpsertQuotaState(s *QuotaState) error {
+	_, err := db.Exec(
+		`INSERT INTO quota_state (model, period_5h_used, period_5h_limit, period_5h_reset_at, period_wk_used, period_wk_limit, period_wk_reset_at, last_fetched)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(model) DO UPDATE SET
+		 	period_5h_used = excluded.period_5h_used,
+		 	period_5h_limit = excluded.period_5h_limit,
+		 	period_5h_reset_at = excluded.period_5h_reset_at,
+		 	period_wk_used = excluded.period_wk_used,
+		 	period_wk_limit = excluded.period_wk_limit,
+		 	period_wk_reset_at = excluded.period_wk_reset_at,
+		 	last_fetched = excluded.last_fetched`,
+		s.Model, s.Period5hUsed, s.Period5hLimit, s.Period5hReset, s.PeriodWkUsed, s.PeriodWkLimit, s.PeriodWkReset, s.LastFetched,
+	)
+	return err
+}
+
+func (db *DB) GetAllQuotaState() ([]*QuotaState, error) {
+	rows, err := db.Query(`SELECT model, period_5h_used, period_5h_limit, period_5h_reset_at, period_wk_used, period_wk_limit, period_wk_reset_at, last_fetched FROM quota_state`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var states []*QuotaState
+	for rows.Next() {
+		s := &QuotaState{}
+		var period5hReset, periodWkReset, lastFetched sql.NullTime
+		err := rows.Scan(&s.Model, &s.Period5hUsed, &s.Period5hLimit, &period5hReset, &s.PeriodWkUsed, &s.PeriodWkLimit, &periodWkReset, &lastFetched)
+		if err != nil {
+			return nil, err
+		}
+		if period5hReset.Valid {
+			s.Period5hReset = period5hReset.Time
+		}
+		if periodWkReset.Valid {
+			s.PeriodWkReset = periodWkReset.Time
+		}
+		if lastFetched.Valid {
+			s.LastFetched = lastFetched.Time
+		}
+		states = append(states, s)
+	}
+	return states, rows.Err()
+}
+
+func (db *DB) PromoteWaitingJobsToPending(model string) error {
+	_, err := db.Exec(
+		`UPDATE jobs SET status = ?, error_msg = '', minimax_task_id = NULL, updated_at = ? WHERE status = ? AND model = ?`,
+		StatusPending, time.Now().UTC(), StatusWaitingForQuota, model,
+	)
+	return err
+}
+
 func scanJobs(rows *sql.Rows) ([]*Job, error) {
 	var jobs []*Job
 	for rows.Next() {
@@ -424,6 +566,7 @@ func scanJobs(rows *sql.Rows) ([]*Job, error) {
 		var firstFrame []byte
 		err := rows.Scan(&job.ID, &job.TaskID, &job.MinimaxTaskID, &job.Prompt, &job.Model, &job.Duration, &job.Resolution, &job.SymlinkPath, &firstFrame, &job.Status,
 			&job.FileID, &job.VideoWidth, &job.VideoHeight, &job.ErrorMsg, &job.CreatedAt, &job.UpdatedAt, &job.CompletedAt, &job.ExpiresAt,
+			&job.JobType, &job.AudioFormat,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("scan job: %w", err)

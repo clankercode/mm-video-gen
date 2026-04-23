@@ -77,9 +77,16 @@ func PeriodKeyInLocation(now time.Time, loc *time.Location) string {
 	return periodAnchorInLocation(now, loc).In(loc).Format("2006-01-02")
 }
 
-// ModelHasDailyCap reports whether the local submission counter applies.
+// ModelHasDailyCap reports whether the model has a submission quota that should be tracked.
 func ModelHasDailyCap(model string) bool {
-	return model == string(api.ModelHailuo23) || model == string(api.ModelHailuo23Fast)
+	switch model {
+	case string(api.ModelHailuo23), string(api.ModelHailuo23Fast),
+		"music-2.5", "music-2.6", "music-cover",
+		"image-01", "speech-02-hd", "speech-01-hd":
+		return true
+	default:
+		return false
+	}
 }
 
 // IsAPISubmissionQuotaExhausted classifies MiniMax base_resp values that should
