@@ -422,7 +422,7 @@ func doDaemon(args []string) {
 		c.Stderr = os.Stderr
 		_ = c.Run()
 	case "status":
-		c := exec.Command("systemctl", "--user", "status", "mm-video-gen")
+		c := exec.Command("systemctl", "--user", "status", "mm-video-gen.service")
 		c.Stdout = os.Stdout
 		c.Stderr = os.Stderr
 		_ = c.Run()

@@ -657,6 +657,12 @@ func (w *Worker) submitImageJob(ctx context.Context, job *db.Job) {
 		return
 	}
 
+	if quota.ModelHasDailyCap(job.Model) {
+		if err := w.db.IncrementSubmissionCount(job.Model, quota.PeriodKey(time.Now())); err != nil {
+			log.Printf("increment submission quota for job %s: %v", job.TaskID, err)
+		}
+	}
+
 	req := api.CreateImageReq{
 		Model:   api.ImageModel(job.Model),
 		Prompt:  job.Prompt,
@@ -698,16 +704,15 @@ func (w *Worker) submitImageJob(ctx context.Context, job *db.Job) {
 		return
 	}
 
+	if err := w.db.UpdateJobStatus(job.TaskID, db.StatusProcessing); err != nil {
+		log.Printf("update job %s to processing: %v", job.TaskID, err)
+		return
+	}
+
 	if len(resp.Data.ImageURLs) > 0 {
 		w.downloadImageFromURL(ctx, job, resp.Data.ImageURLs[0])
 	} else {
 		w.downloadImageFromBase64(ctx, job, resp.Data.ImageBase64[0])
-	}
-
-	if quota.ModelHasDailyCap(job.Model) {
-		if err := w.db.IncrementSubmissionCount(job.Model, quota.PeriodKey(time.Now())); err != nil {
-			log.Printf("increment submission quota for job %s: %v", job.TaskID, err)
-		}
 	}
 }
 
@@ -859,14 +864,13 @@ func (w *Worker) submitTTSJob(ctx context.Context, job *db.Job) {
 			return
 		}
 		job.FileID = strconv.FormatInt(resp.FileID, 10)
+		if quota.ModelHasDailyCap(job.Model) {
+			if err := w.db.IncrementSubmissionCount(job.Model, quota.PeriodKey(time.Now())); err != nil {
+				log.Printf("increment submission quota for job %s: %v", job.TaskID, err)
+			}
+		}
 		w.downloadAndSymlinkTTS(ctx, job, job.FileID)
 		return
-	}
-
-	if quota.ModelHasDailyCap(job.Model) {
-		if err := w.db.IncrementSubmissionCount(job.Model, quota.PeriodKey(time.Now())); err != nil {
-			log.Printf("increment submission quota for job %s: %v", job.TaskID, err)
-		}
 	}
 
 	w.pollTTSJob(ctx, job)
