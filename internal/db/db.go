@@ -357,7 +357,7 @@ func (db *DB) GetIncompleteJobs() ([]*Job, error) {
 	rows, err := db.Query(
 		`SELECT id, task_id, COALESCE(minimax_task_id, ''), prompt, model, duration, resolution, symlink_path, first_frame_image_webp, status,
 		        COALESCE(file_id, ''), COALESCE(video_width, 0), COALESCE(video_height, 0), COALESCE(error_msg, ''), created_at, updated_at, completed_at, expires_at
-		 FROM jobs WHERE status IN ('pending', 'queueing', 'processing') ORDER BY created_at ASC`,
+		 FROM jobs WHERE status IN ('pending', 'queueing', 'processing', 'waiting_for_quota') ORDER BY created_at ASC`,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("query incomplete jobs: %w", err)

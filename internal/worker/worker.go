@@ -74,7 +74,7 @@ func (w *Worker) Run(ctx context.Context) error {
 
 func (w *Worker) processJob(ctx context.Context, job *db.Job) {
 	switch job.Status {
-	case db.StatusPending:
+	case db.StatusPending, db.StatusWaitingForQuota:
 		w.submitJob(ctx, job)
 	case db.StatusQueueing:
 		// Resume create path if we never persisted a provider task_id (e.g. crash between MiniMax responses during WebP→PNG retry).

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+        "path/filepath"
 	"os/signal"
 	"syscall"
 	"time"
@@ -110,10 +111,13 @@ func handleEnqueue(database *db.DB, req map[string]interface{}) map[string]inter
 		return map[string]interface{}{"cmd": "error", "msg": "prompt is required"}
 	}
 
-	symlinkPath, _ := req["symlink_path"].(string)
-	if symlinkPath == "" {
-		return map[string]interface{}{"cmd": "error", "msg": "symlink_path is required"}
-	}
+        symlinkPath, _ := req["symlink_path"].(string)
+        if symlinkPath == "" {
+                return map[string]interface{}{"cmd": "error", "msg": "symlink_path is required"}
+        }
+        if !filepath.IsAbs(symlinkPath) {
+                return map[string]interface{}{"cmd": "error", "msg": "symlink_path must be absolute"}
+        }
 
 	model, _ := req["model"].(string)
 	if model == "" {

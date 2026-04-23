@@ -10,7 +10,7 @@ import (
 )
 
 // MaxClipsPerModelPerPeriod is the local hard cap per spec for tracked Hailuo 2.3 models.
-const MaxClipsPerModelPerPeriod = 2
+const MaxClipsPerModelPerPeriod = 3
 
 // EnvQuotaTZ is the environment variable naming the IANA timezone used for quota
 // window boundaries (MiniMax daily reset tracks a single global window, not each
@@ -88,7 +88,7 @@ func IsAPISubmissionQuotaExhausted(statusCode int, statusMsg string) bool {
 	switch statusCode {
 	case 1002: // documented rate limit (query doc; treat create the same)
 		return true
-	case 1008: // insufficient balance / quota (seen in the wild)
+	case 1008, 2056: // insufficient balance / quota (seen in the wild)
 		return true
 	}
 	low := strings.ToLower(statusMsg)
@@ -98,7 +98,7 @@ func IsAPISubmissionQuotaExhausted(statusCode int, statusMsg string) bool {
 	if strings.Contains(low, "rate limit") {
 		return true
 	}
-	if strings.Contains(low, "insufficient balance") {
+	if strings.Contains(low, "insufficient balance") || strings.Contains(low, "usage limit exceeded") {
 		return true
 	}
 	return false

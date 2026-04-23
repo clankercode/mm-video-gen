@@ -239,11 +239,10 @@ func doQueue(args []string, socketPath string) {
 		model = "MiniMax-Hailuo-2.3-Fast"
 	}
 
-	outAbs, err := filepath.Abs(symlinkPath)
-	if err != nil {
-		log.Fatalf("resolve output path: %v", err)
-	}
-	symlinkPath = filepath.Clean(outAbs)
+        if !filepath.IsAbs(symlinkPath) {
+                log.Fatalf("error: output path must be absolute (got: %s)", symlinkPath)
+        }
+        symlinkPath = filepath.Clean(symlinkPath)
 
 	req := map[string]interface{}{
 		"cmd":          "enqueue",
