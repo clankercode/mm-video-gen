@@ -240,7 +240,11 @@ func doQueue(args []string, socketPath string) {
 	}
 
         if !filepath.IsAbs(symlinkPath) {
-                log.Fatalf("error: output path must be absolute (got: %s)", symlinkPath)
+                absPath, err := filepath.Abs(symlinkPath)
+                if err != nil {
+                        log.Fatalf("resolve absolute path: %v", err)
+                }
+                symlinkPath = absPath
         }
         symlinkPath = filepath.Clean(symlinkPath)
 
