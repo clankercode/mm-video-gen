@@ -185,6 +185,107 @@ func (c *Client) QueryMusicGeneration(ctx context.Context, taskID string) (*Quer
 	return &queryResp, nil
 }
 
+func (c *Client) CreateImageGeneration(ctx context.Context, req CreateImageReq) (*CreateImageResp, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("marshal create req: %w", err)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/v1/image_generation", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.HTTPClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("do request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read body: %w", err)
+	}
+
+	var createResp CreateImageResp
+	if err := json.Unmarshal(respBody, &createResp); err != nil {
+		return nil, fmt.Errorf("unmarshal create resp: %w", err)
+	}
+
+	c.logAPI("POST", "/v1/image_generation", req, createResp, resp.StatusCode)
+
+	return &createResp, nil
+}
+
+func (c *Client) QueryImageGeneration(ctx context.Context, taskID string) (*QueryImageResp, error) {
+	return nil, nil
+}
+
+func (c *Client) CreateTTS(ctx context.Context, req CreateTTSReq) (*CreateTTSResp, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("marshal create req: %w", err)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/v1/t2a_async_v2", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.HTTPClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("do request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read body: %w", err)
+	}
+
+	var createResp CreateTTSResp
+	if err := json.Unmarshal(respBody, &createResp); err != nil {
+		return nil, fmt.Errorf("unmarshal create resp: %w", err)
+	}
+
+	c.logAPI("POST", "/v1/t2a_async_v2", req, createResp, resp.StatusCode)
+
+	return &createResp, nil
+}
+
+func (c *Client) QueryTTS(ctx context.Context, taskID string) (*QueryTTSResp, error) {
+	endpoint := fmt.Sprintf("/v1/query/t2a_async_query_v2?task_id=%s", url.QueryEscape(taskID))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
+
+	resp, err := c.HTTPClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("do request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read body: %w", err)
+	}
+
+	var queryResp QueryTTSResp
+	if err := json.Unmarshal(respBody, &queryResp); err != nil {
+		return nil, fmt.Errorf("unmarshal query resp: %w", err)
+	}
+
+	c.logAPI("GET", endpoint, nil, queryResp, resp.StatusCode)
+
+	return &queryResp, nil
+}
+
 func (c *Client) logAPI(method, endpoint string, req, resp interface{}, statusCode int) {
 	dir := c.logDir(method, endpoint)
 	if dir == "" {

@@ -288,6 +288,14 @@ func (db *DB) UpdateJobFileReadyMusic(clientTaskID, fileID, audioFormat string) 
 	return err
 }
 
+func (db *DB) UpdateJobFileReadyTTS(clientTaskID, fileID string) error {
+	_, err := db.Exec(
+		`UPDATE jobs SET file_id = ?, updated_at = ? WHERE task_id = ?`,
+		fileID, time.Now().UTC(), clientTaskID,
+	)
+	return err
+}
+
 func (db *DB) UpdateJobMarkCompleted(clientTaskID string) error {
 	now := time.Now().UTC()
 	_, err := db.Exec(

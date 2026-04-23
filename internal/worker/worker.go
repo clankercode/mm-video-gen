@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"log"
@@ -106,6 +107,10 @@ func (w *Worker) submitJobByType(ctx context.Context, job *db.Job) {
 		w.submitJob(ctx, job)
 	case db.JobTypeMusic:
 		w.submitMusicJob(ctx, job)
+	case db.JobTypeImage:
+		w.submitImageJob(ctx, job)
+	case db.JobTypeTTS:
+		w.submitTTSJob(ctx, job)
 	default:
 		log.Printf("unsupported job type %s for job %s", job.JobType, job.TaskID)
 	}
@@ -117,6 +122,10 @@ func (w *Worker) pollJobByType(ctx context.Context, job *db.Job) {
 		w.pollJob(ctx, job)
 	case db.JobTypeMusic:
 		w.pollMusicJob(ctx, job)
+	case db.JobTypeImage:
+		w.pollImageJob(ctx, job)
+	case db.JobTypeTTS:
+		w.pollTTSJob(ctx, job)
 	default:
 		log.Printf("unsupported job type %s for job %s", job.JobType, job.TaskID)
 	}
@@ -128,6 +137,10 @@ func (w *Worker) downloadByType(ctx context.Context, job *db.Job) {
 		w.downloadAndSymlink(ctx, job, job.FileID)
 	case db.JobTypeMusic:
 		w.downloadAndSymlinkMusic(ctx, job, job.FileID)
+	case db.JobTypeImage:
+		w.downloadAndSymlinkImage(ctx, job, job.FileID)
+	case db.JobTypeTTS:
+		w.downloadAndSymlinkTTS(ctx, job, job.FileID)
 	default:
 		log.Printf("unsupported job type %s for job %s", job.JobType, job.TaskID)
 	}
@@ -625,4 +638,355 @@ func (w *Worker) downloadAndSymlinkMusic(ctx context.Context, job *db.Job, fileI
 	}
 
 	log.Printf("job %s completed: %s -> %s", job.TaskID, musicPath, job.SymlinkPath)
+}
+
+func (w *Worker) submitImageJob(ctx context.Context, job *db.Job) {
+	if quota.ModelHasDailyCap(job.Model) {
+		allowed, remaining := w.quotaTracker.CheckQuota(job.Model)
+		if !allowed {
+			msg := fmt.Sprintf("quota exhausted (%s), API reports %d remaining", job.Model, remaining)
+			if err := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); err != nil {
+				log.Printf("mark job %s waiting_for_quota: %v", job.TaskID, err)
+			}
+			return
+		}
+	}
+
+	if err := w.db.UpdateJobStatus(job.TaskID, db.StatusQueueing); err != nil {
+		log.Printf("update job %s to queueing: %v", job.TaskID, err)
+		return
+	}
+
+	req := api.CreateImageReq{
+		Model:   api.ImageModel(job.Model),
+		Prompt:  job.Prompt,
+	}
+
+	resp, err := w.client.CreateImageGeneration(ctx, req)
+	if err != nil {
+		log.Printf("create image job %s: %v", job.TaskID, err)
+		if quota.ModelHasDailyCap(job.Model) && quota.NetworkErrSuggestsQuota(err) {
+			msg := fmt.Sprintf("quota signal from transport: %v", err)
+			if derr := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); derr != nil {
+				log.Printf("mark job %s waiting_for_quota: %v", job.TaskID, derr)
+			}
+			return
+		}
+		if revertErr := w.db.UpdateJobStatus(job.TaskID, db.StatusPending); revertErr != nil {
+			log.Printf("revert job %s to pending: %v", job.TaskID, revertErr)
+		}
+		return
+	}
+
+	if resp.BaseResp.StatusCode != 0 {
+		errMsg := fmt.Sprintf("status_code=%d status_msg=%s", resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg)
+		if quota.ModelHasDailyCap(job.Model) && quota.IsAPISubmissionQuotaExhausted(resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg) {
+			msg := fmt.Sprintf("quota or rate limit: %s", errMsg)
+			if err := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); err != nil {
+				log.Printf("mark job %s waiting_for_quota: %v", job.TaskID, err)
+			}
+			return
+		}
+		log.Printf("create image job %s failed: %s", job.TaskID, errMsg)
+		w.db.UpdateJobFailed(job.TaskID, errMsg)
+		return
+	}
+
+	if resp.Data.ImageURLs == nil && resp.Data.ImageBase64 == nil {
+		log.Printf("create image job %s: no image data returned", job.TaskID)
+		w.db.UpdateJobFailed(job.TaskID, "create succeeded but no image data returned")
+		return
+	}
+
+	if len(resp.Data.ImageURLs) > 0 {
+		w.downloadImageFromURL(ctx, job, resp.Data.ImageURLs[0])
+	} else {
+		w.downloadImageFromBase64(ctx, job, resp.Data.ImageBase64[0])
+	}
+
+	if quota.ModelHasDailyCap(job.Model) {
+		if err := w.db.IncrementSubmissionCount(job.Model, quota.PeriodKey(time.Now())); err != nil {
+			log.Printf("increment submission quota for job %s: %v", job.TaskID, err)
+		}
+	}
+}
+
+func (w *Worker) pollImageJob(ctx context.Context, job *db.Job) {
+	log.Printf("image jobs are synchronous, polling not needed for job %s", job.TaskID)
+}
+
+func (w *Worker) downloadImageFromURL(ctx context.Context, job *db.Job, url string) {
+	ext := "png"
+	imageDir := os.ExpandEnv("$HOME/.local/share/mm-video-gen/images")
+	os.MkdirAll(imageDir, 0755)
+	imagePath := filepath.Join(imageDir, job.TaskID+"."+ext)
+
+	if err := w.downloadFile(ctx, url, imagePath); err != nil {
+		log.Printf("download image %s: %v", url, err)
+		return
+	}
+
+	fi, statErr := os.Stat(imagePath)
+	if statErr != nil || fi.Size() == 0 {
+		msg := "downloaded file missing or empty"
+		if statErr != nil {
+			msg = fmt.Sprintf("downloaded file missing: %v", statErr)
+		}
+		w.db.UpdateJobFailed(job.TaskID, msg)
+		return
+	}
+
+	if err := w.createSymlink(job.SymlinkPath, imagePath); err != nil {
+		log.Printf("create symlink %s -> %s: %v", job.SymlinkPath, imagePath, err)
+		return
+	}
+
+	if err := w.db.UpdateJobMarkCompleted(job.TaskID); err != nil {
+		log.Printf("mark job completed %s: %v", job.TaskID, err)
+		return
+	}
+
+	log.Printf("job %s completed: %s -> %s", job.TaskID, imagePath, job.SymlinkPath)
+}
+
+func (w *Worker) downloadImageFromBase64(ctx context.Context, job *db.Job, b64 string) {
+	ext := "png"
+	imageDir := os.ExpandEnv("$HOME/.local/share/mm-video-gen/images")
+	os.MkdirAll(imageDir, 0755)
+	imagePath := filepath.Join(imageDir, job.TaskID+"."+ext)
+
+	data, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		log.Printf("decode base64 image: %v", err)
+		w.db.UpdateJobFailed(job.TaskID, fmt.Sprintf("decode base64: %v", err))
+		return
+	}
+
+	if err := os.WriteFile(imagePath, data, 0644); err != nil {
+		log.Printf("write image file: %v", err)
+		w.db.UpdateJobFailed(job.TaskID, fmt.Sprintf("write file: %v", err))
+		return
+	}
+
+	if err := w.createSymlink(job.SymlinkPath, imagePath); err != nil {
+		log.Printf("create symlink %s -> %s: %v", job.SymlinkPath, imagePath, err)
+		return
+	}
+
+	if err := w.db.UpdateJobMarkCompleted(job.TaskID); err != nil {
+		log.Printf("mark job completed %s: %v", job.TaskID, err)
+		return
+	}
+
+	log.Printf("job %s completed: %s -> %s", job.TaskID, imagePath, job.SymlinkPath)
+}
+
+func (w *Worker) downloadAndSymlinkImage(ctx context.Context, job *db.Job, fileID string) {
+	log.Printf("image job %s download called but images are synchronous", job.TaskID)
+}
+
+func (w *Worker) submitTTSJob(ctx context.Context, job *db.Job) {
+	if quota.ModelHasDailyCap(job.Model) {
+		allowed, remaining := w.quotaTracker.CheckQuota(job.Model)
+		if !allowed {
+			msg := fmt.Sprintf("quota exhausted (%s), API reports %d remaining", job.Model, remaining)
+			if err := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); err != nil {
+				log.Printf("mark job %s waiting_for_quota: %v", job.TaskID, err)
+			}
+			return
+		}
+	}
+
+	if err := w.db.UpdateJobStatus(job.TaskID, db.StatusQueueing); err != nil {
+		log.Printf("update job %s to queueing: %v", job.TaskID, err)
+		return
+	}
+
+	req := api.CreateTTSReq{
+		Model: api.TTSModel(job.Model),
+		Text: job.Prompt,
+		VoiceSetting: api.TTSVoiceSetting{
+			VoiceID: "English_Graceful_Lady",
+		},
+	}
+
+	resp, err := w.client.CreateTTS(ctx, req)
+	if err != nil {
+		log.Printf("create TTS job %s: %v", job.TaskID, err)
+		if quota.ModelHasDailyCap(job.Model) && quota.NetworkErrSuggestsQuota(err) {
+			msg := fmt.Sprintf("quota signal from transport: %v", err)
+			if derr := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); derr != nil {
+				log.Printf("mark job %s waiting_for_quota: %v", job.TaskID, derr)
+			}
+			return
+		}
+		if revertErr := w.db.UpdateJobStatus(job.TaskID, db.StatusPending); revertErr != nil {
+			log.Printf("revert job %s to pending: %v", job.TaskID, revertErr)
+		}
+		return
+	}
+
+	if resp.BaseResp.StatusCode != 0 {
+		errMsg := fmt.Sprintf("status_code=%d status_msg=%s", resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg)
+		if quota.ModelHasDailyCap(job.Model) && quota.IsAPISubmissionQuotaExhausted(resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg) {
+			msg := fmt.Sprintf("quota or rate limit: %s", errMsg)
+			if err := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); err != nil {
+				log.Printf("mark job %s waiting_for_quota: %v", job.TaskID, err)
+			}
+			return
+		}
+		log.Printf("create TTS job %s failed: %s", job.TaskID, errMsg)
+		w.db.UpdateJobFailed(job.TaskID, errMsg)
+		return
+	}
+
+	if resp.TaskID == "" {
+		log.Printf("create TTS job %s: empty task_id in response", job.TaskID)
+		w.db.UpdateJobFailed(job.TaskID, "create succeeded but task_id was empty")
+		return
+	}
+
+	if err := w.db.UpdateJobMinimaxTaskID(job.TaskID, resp.TaskID); err != nil {
+		log.Printf("store minimax task id for %s: %v", job.TaskID, err)
+		w.db.UpdateJobFailed(job.TaskID, fmt.Sprintf("could not persist provider task_id: %v", err))
+		return
+	}
+	job.MinimaxTaskID = resp.TaskID
+
+	if resp.FileID != 0 {
+		if err := w.db.UpdateJobFileReadyTTS(job.TaskID, strconv.FormatInt(resp.FileID, 10)); err != nil {
+			log.Printf("update job TTS file ready %s: %v", job.TaskID, err)
+			return
+		}
+		job.FileID = strconv.FormatInt(resp.FileID, 10)
+		w.downloadAndSymlinkTTS(ctx, job, job.FileID)
+		return
+	}
+
+	if quota.ModelHasDailyCap(job.Model) {
+		if err := w.db.IncrementSubmissionCount(job.Model, quota.PeriodKey(time.Now())); err != nil {
+			log.Printf("increment submission quota for job %s: %v", job.TaskID, err)
+		}
+	}
+
+	w.pollTTSJob(ctx, job)
+	time.Sleep(InterCallSleep)
+}
+
+func (w *Worker) pollTTSJob(ctx context.Context, job *db.Job) {
+	if job.MinimaxTaskID == "" {
+		w.db.UpdateJobFailed(job.TaskID, "missing provider task_id")
+		return
+	}
+
+	if err := w.db.UpdateJobStatus(job.TaskID, db.StatusProcessing); err != nil {
+		log.Printf("update job %s to processing: %v", job.TaskID, err)
+		return
+	}
+
+	resp, err := w.client.QueryTTS(ctx, job.MinimaxTaskID)
+	if err != nil {
+		log.Printf("query TTS job %s: %v", job.TaskID, err)
+		time.Sleep(InterCallSleep)
+		return
+	}
+
+	if resp.BaseResp.StatusCode != 0 {
+		errMsg := fmt.Sprintf("status_code=%d status_msg=%s", resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg)
+		if quota.ModelHasDailyCap(job.Model) && quota.IsAPISubmissionQuotaExhausted(resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg) {
+			log.Printf("query TTS job %s: %s (will retry)", job.TaskID, errMsg)
+			time.Sleep(InterCallSleep)
+			return
+		}
+		log.Printf("query TTS job %s failed: %s", job.TaskID, errMsg)
+		w.db.UpdateJobFailed(job.TaskID, errMsg)
+		return
+	}
+
+	switch resp.Status {
+	case api.TTSStatusSuccess:
+		if resp.FileID == 0 {
+			w.db.UpdateJobFailed(job.TaskID, "success but no file_id returned")
+			return
+		}
+		if err := w.db.UpdateJobFileReadyTTS(job.TaskID, strconv.FormatInt(resp.FileID, 10)); err != nil {
+			log.Printf("update job TTS file ready %s: %v", job.TaskID, err)
+			return
+		}
+		job.FileID = strconv.FormatInt(resp.FileID, 10)
+		w.downloadAndSymlinkTTS(ctx, job, job.FileID)
+	case api.TTSStatusProcessing:
+		time.Sleep(InterCallSleep)
+	case api.TTSStatusFailed, api.TTSStatusExpired:
+		w.db.UpdateJobFailed(job.TaskID, fmt.Sprintf("TTS task %s", resp.Status))
+	default:
+		log.Printf("unknown TTS status for job %s: %s", job.TaskID, resp.Status)
+	}
+}
+
+func (w *Worker) downloadAndSymlinkTTS(ctx context.Context, job *db.Job, fileID string) {
+	fid, err := strconv.ParseInt(fileID, 10, 64)
+	if err != nil {
+		log.Printf("parse file_id %s: %v", fileID, err)
+		w.db.UpdateJobFailed(job.TaskID, fmt.Sprintf("invalid file_id: %v", err))
+		return
+	}
+
+	dlResp, err := w.client.RetrieveFile(ctx, fid)
+	if err != nil {
+		log.Printf("retrieve TTS file %s: %v", fileID, err)
+		return
+	}
+
+	if dlResp.BaseResp.StatusCode != 0 {
+		errMsg := fmt.Sprintf("retrieve file: status_code=%d status_msg=%s", dlResp.BaseResp.StatusCode, dlResp.BaseResp.StatusMsg)
+		if quota.ModelHasDailyCap(job.Model) && quota.IsAPISubmissionQuotaExhausted(dlResp.BaseResp.StatusCode, dlResp.BaseResp.StatusMsg) {
+			log.Printf("retrieve TTS file %s: %s (will retry)", fileID, errMsg)
+			time.Sleep(InterCallSleep)
+			return
+		}
+		log.Printf("retrieve TTS file %s failed: %s", fileID, errMsg)
+		w.db.UpdateJobFailed(job.TaskID, errMsg)
+		return
+	}
+
+	if dlResp.File.DownloadURL == "" {
+		w.db.UpdateJobFailed(job.TaskID, "retrieve succeeded but download_url was empty")
+		return
+	}
+
+	ext := "mp3"
+	if job.AudioFormat != "" {
+		ext = job.AudioFormat
+	}
+	ttsDir := os.ExpandEnv("$HOME/.local/share/mm-video-gen/tts")
+	os.MkdirAll(ttsDir, 0755)
+	ttsPath := filepath.Join(ttsDir, job.TaskID+"."+ext)
+
+	if err := w.downloadFile(ctx, dlResp.File.DownloadURL, ttsPath); err != nil {
+		log.Printf("download TTS %s: %v", dlResp.File.DownloadURL, err)
+		return
+	}
+
+	fi, statErr := os.Stat(ttsPath)
+	if statErr != nil || fi.Size() == 0 {
+		msg := "downloaded file missing or empty"
+		if statErr != nil {
+			msg = fmt.Sprintf("downloaded file missing: %v", statErr)
+		}
+		w.db.UpdateJobFailed(job.TaskID, msg)
+		return
+	}
+
+	if err := w.createSymlink(job.SymlinkPath, ttsPath); err != nil {
+		log.Printf("create symlink %s -> %s: %v", job.SymlinkPath, ttsPath, err)
+		return
+	}
+
+	if err := w.db.UpdateJobMarkCompleted(job.TaskID); err != nil {
+		log.Printf("mark job completed %s: %v", job.TaskID, err)
+		return
+	}
+
+	log.Printf("job %s completed: %s -> %s", job.TaskID, ttsPath, job.SymlinkPath)
 }

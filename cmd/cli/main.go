@@ -402,15 +402,22 @@ func doDaemon(args []string) {
 		if err := writeDaemonEnvFile(apiKey); err != nil {
 			log.Fatalf("write systemd env file: %v", err)
 		}
-		c := exec.Command("systemctl", "--user", sub, "mm-video-gen")
+		if sub == "restart" {
+			c := exec.Command("systemctl", "--user", "stop", "mm-video-gen.service")
+			c.Stdout = os.Stdout
+			c.Stderr = os.Stderr
+			_ = c.Run()
+			time.Sleep(2 * time.Second)
+		}
+		c := exec.Command("systemctl", "--user", "start", "mm-video-gen.service")
 		c.Stdout = os.Stdout
 		c.Stderr = os.Stderr
 		if err := c.Run(); err != nil {
-			log.Fatalf("systemctl: %v", err)
+			log.Fatalf("systemctl start mm-video-gen: %v", err)
 		}
-		fmt.Printf("Daemon %s (user unit mm-video-gen; env in ~/.config/mm-video-gen/environment)\n", sub)
+		fmt.Printf("Daemon %s (user unit mm-video-gen.service; env in ~/.config/mm-video-gen/environment)\n", sub)
 	case "stop":
-		c := exec.Command("systemctl", "--user", "stop", "mm-video-gen")
+		c := exec.Command("systemctl", "--user", "stop", "mm-video-gen.service")
 		c.Stdout = os.Stdout
 		c.Stderr = os.Stderr
 		_ = c.Run()
