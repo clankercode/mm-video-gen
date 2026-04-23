@@ -41,8 +41,14 @@ func main() {
 	cmd := os.Args[1]
 
 	switch cmd {
-	case "queue":
-		doQueue(os.Args[2:], socketPath)
+	case "queue", "queue-video":
+                doQueue(os.Args[2:], socketPath, "video")
+        case "queue-image":
+                doQueue(os.Args[2:], socketPath, "image")
+        case "queue-music":
+                doQueue(os.Args[2:], socketPath, "music")
+        case "queue-tts":
+                doQueue(os.Args[2:], socketPath, "tts")
 	case "status":
 		doStatus(os.Args[2:], socketPath)
 	case "list":
@@ -72,7 +78,10 @@ func printUsage() {
 	fmt.Fprintf(os.Stderr, `mm-video-gen — MiniMax video generation queue manager
 
 Usage:
-  mm-video-gen queue [--image path_or_URL] "prompt text" ./output/vid.mp4 [--model MiniMax-Hailuo-2.3]
+  mm-video-gen queue-video [--image path_or_URL] "prompt" ./output.mp4
+  mm-video-gen queue-image "prompt" ./output.png
+  mm-video-gen queue-music "prompt" ./output.mp3
+  mm-video-gen queue-tts   "text"   ./output.mp3
   mm-video-gen dashboard               (show current queue and quota status)
   mm-video-gen status {job_id}
   mm-video-gen list [pending|completed|failed|all]  (pending = not finished, includes waiting_for_quota)
@@ -229,7 +238,7 @@ func loadImageWebP(ref string) ([]byte, error) {
 	return images.NormalizeToWebP(f)
 }
 
-func doQueue(args []string, socketPath string) {
+func doQueue(args []string, socketPath string, defaultJobType string) {
 	prompt, symlinkPath, imageRef, model, err := parseQueueArgs(args)
 	if err != nil {
 		log.Fatal(err)
@@ -252,6 +261,7 @@ func doQueue(args []string, socketPath string) {
 		"cmd":          "enqueue",
 		"prompt":       prompt,
 		"symlink_path": symlinkPath,
+                "job_type":     defaultJobType,
 		"model":        model,
 	}
 
