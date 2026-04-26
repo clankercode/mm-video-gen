@@ -59,7 +59,7 @@ func main() {
 		doCancel(os.Args[2:], socketPath)
 	case "defer-failed":
 			doDeferFailed(os.Args[2:], socketPath)
-		case "dashboard":
+		case "dashboard", "dash":
 			doDashboard(socketPath)
 	case "daemon":
 		doDaemon(os.Args[2:])
@@ -82,7 +82,7 @@ Usage:
   mm-video-gen queue-image "prompt" ./output.png
   mm-video-gen queue-music "prompt" ./output.mp3
   mm-video-gen queue-tts   "text"   ./output.mp3
-  mm-video-gen dashboard               (show current queue and quota status)
+  mm-video-gen dashboard|dash         (show current queue and quota status)
   mm-video-gen status {job_id}
   mm-video-gen list [pending|completed|failed|all]  (pending = not finished, includes waiting_for_quota)
   mm-video-gen wait {job_id}
@@ -244,7 +244,7 @@ func doQueue(args []string, socketPath string, defaultJobType string) {
 		log.Fatal(err)
 	}
 
-	if model == "" {
+	if model == "" && defaultJobType == "video" {
 		model = "MiniMax-Hailuo-2.3-Fast"
 	}
 

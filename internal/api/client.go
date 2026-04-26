@@ -25,7 +25,7 @@ func NewClient(apiKey string) *Client {
 		APIKey:  apiKey,
 		BaseURL: "https://api.minimax.io",
 		HTTPClient: &http.Client{
-			Timeout: 60 * time.Second,
+			Timeout: 300 * time.Second,
 		},
 	}
 }

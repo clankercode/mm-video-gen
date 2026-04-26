@@ -112,6 +112,7 @@ type CreateMusicReq struct {
 	Prompt   string     `json:"prompt"`
 	Lyrics   string     `json:"lyrics,omitempty"`
 	Callback string     `json:"callback_url,omitempty"`
+	IsInstrumental bool `json:"is_instrumental,omitempty"`
 }
 
 type CreateMusicResp struct {

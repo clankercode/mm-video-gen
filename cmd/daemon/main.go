@@ -133,7 +133,7 @@ func handleEnqueue(database *db.DB, req map[string]interface{}) map[string]inter
 	case db.JobTypeMusic:
 		if model != string(api.ModelMusic25) && model != string(api.ModelMusic26) && model != string(api.ModelMusicCover) {
 			log.Printf("model %q not recognized for music, defaulting to music-2.5", model)
-			model = string(api.ModelMusic25)
+			model = string(api.ModelMusic26)
 		}
 	case db.JobTypeImage:
 		if model == "" {
@@ -141,7 +141,7 @@ func handleEnqueue(database *db.DB, req map[string]interface{}) map[string]inter
 		}
 	case db.JobTypeTTS:
 		if model == "" {
-			model = string(api.ModelSpeech02HD)
+			model = string(api.ModelSpeech28HD)
 		}
 	default:
 		return map[string]interface{}{"cmd": "error", "msg": fmt.Sprintf("unsupported job_type: %s", jobType)}
@@ -337,7 +337,7 @@ func handleDashboard(database *db.DB, req map[string]interface{}) map[string]int
 	now := time.Now()
 	period := quota.PeriodKey(now)
 
-	models := []string{string(api.ModelHailuo23), string(api.ModelHailuo23Fast)}
+	models := []string{string(api.ModelHailuo23), string(api.ModelHailuo23Fast), "music-2.6", "speech-2.8-hd", "image-01"}
 	quotaUsage := make(map[string]int)
 	for _, m := range models {
 		count, _ := database.GetSubmissionCount(m, period)

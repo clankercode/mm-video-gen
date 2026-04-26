@@ -453,6 +453,7 @@ func (w *Worker) submitMusicJob(ctx context.Context, job *db.Job) {
 	createReq := api.CreateMusicReq{
 		Model:  api.MusicModel(job.Model),
 		Prompt: job.Prompt,
+		IsInstrumental: true,
 	}
 
 	resp, err := w.client.CreateMusicGeneration(ctx, createReq)
@@ -811,7 +812,7 @@ func (w *Worker) submitTTSJob(ctx context.Context, job *db.Job) {
 		Model: api.TTSModel(job.Model),
 		Text: job.Prompt,
 		VoiceSetting: api.TTSVoiceSetting{
-			VoiceID: "English_Graceful_Lady",
+			VoiceID: "Elegant_Man",
 		},
 	}
 
