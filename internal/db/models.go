@@ -47,4 +47,5 @@ type Job struct {
 	ExpiresAt      time.Time  `json:"expires_at"`
 	JobType        JobType    `json:"job_type"`
 	AudioFormat    string     `json:"audio_format,omitempty"`
+	VoiceID        string     `json:"voice_id,omitempty"`
 }

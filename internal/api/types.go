@@ -116,7 +116,9 @@ type CreateMusicReq struct {
 }
 
 type CreateMusicResp struct {
-	TaskID   string   `json:"task_id"`
+	Data struct {
+		Audio string `json:"audio"`
+	} `json:"data"`
 	BaseResp BaseResp `json:"base_resp"`
 }
 
@@ -216,11 +218,10 @@ type TTSAudioSetting struct {
 }
 
 type CreateTTSResp struct {
-	TaskID          int64    `json:"task_id"`
-	FileID          int64    `json:"file_id,omitempty"`
-	TaskToken       string   `json:"task_token,omitempty"`
-	UsageCharacters int      `json:"usage_characters,omitempty"`
-	BaseResp        BaseResp `json:"base_resp"`
+	Data struct {
+		Audio string `json:"audio"`
+	} `json:"data"`
+	BaseResp BaseResp `json:"base_resp"`
 }
 
 type TTSStatus string

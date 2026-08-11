@@ -229,7 +229,7 @@ func (c *Client) CreateTTS(ctx context.Context, req CreateTTSReq) (*CreateTTSRes
 		return nil, fmt.Errorf("marshal create req: %w", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/v1/t2a_async_v2", bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/v1/t2a_v2", bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
@@ -252,7 +252,7 @@ func (c *Client) CreateTTS(ctx context.Context, req CreateTTSReq) (*CreateTTSRes
 		return nil, fmt.Errorf("unmarshal create resp: %w", err)
 	}
 
-	c.logAPI("POST", "/v1/t2a_async_v2", req, createResp, resp.StatusCode)
+	c.logAPI("POST", "/v1/t2a_v2", req, createResp, resp.StatusCode)
 
 	return &createResp, nil
 }

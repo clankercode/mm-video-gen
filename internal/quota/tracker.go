@@ -58,38 +58,56 @@ func (t *Tracker) CheckAndUpdate(ctx context.Context) error {
 
 func (t *Tracker) updateFromResponse(resp *QuotaAPIResponse) error {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-
+	
 	now := time.Now()
 	for _, mr := range resp.ModelRemains {
-		prev, exists := t.state[mr.ModelName]
+		modelName := mr.ModelName
+		if modelName == "MiniMax-Hailuo-2.3-Fast-6s-768p" { modelName = "MiniMax-Hailuo-2.3-Fast" }
+		if modelName == "MiniMax-Hailuo-2.3-6s-768p" { modelName = "MiniMax-Hailuo-2.3" }
+		if modelName == "speech-hd" { modelName = "speech-2.8-hd" }
+		
+		prev, exists := t.state[modelName]
 
 		newState := &db.QuotaState{
-			Model:         mr.ModelName,
+			Model:         modelName,
 			Period5hLimit: mr.TotalCount,
-			Period5hUsed:  mr.TotalCount - mr.RemainingCount,
+			Period5hUsed:  mr.TotalCount - mr.RemainingCount, // Actually usage_count in API
 			Period5hReset: unixMillisToTime(mr.EndTime),
 			PeriodWkLimit: mr.WeeklyTotal,
-			PeriodWkUsed:  mr.WeeklyTotal - mr.WeeklyRemaining,
+			PeriodWkUsed:  mr.WeeklyTotal - mr.WeeklyRemaining, // Actually weekly_usage_count in API
 			PeriodWkReset: unixMillisToTime(mr.WeeklyEndTime),
 			LastFetched:   now,
 		}
 
 		if exists && !prev.Period5hReset.IsZero() && !newState.Period5hReset.IsZero() {
 			if !prev.Period5hReset.Equal(newState.Period5hReset) {
-				log.Printf("quota reset detected for %s: 5h window reset from %v to %v", mr.ModelName, prev.Period5hReset, newState.Period5hReset)
-				if err := t.db.PromoteWaitingJobsToPending(mr.ModelName); err != nil {
-					log.Printf("promote waiting jobs for %s: %v", mr.ModelName, err)
+				log.Printf("quota reset detected for %s: 5h window reset from %v to %v", modelName, prev.Period5hReset, newState.Period5hReset)
+				if err := t.db.PromoteWaitingJobsToPending(modelName); err != nil {
+					log.Printf("promote waiting jobs for %s: %v", modelName, err)
 				}
 			}
 		}
 
-		t.state[mr.ModelName] = newState
+		t.state[modelName] = newState
 	}
 
 	t.lastFetch = now
+	
+	// Copy state to persist without holding lock
+	stateCopy := make([]*db.QuotaState, 0, len(t.state))
+	for _, s := range t.state {
+		stateCopy = append(stateCopy, s)
+	}
+	
+	t.mu.Unlock()
 
-	return t.persistState()
+	for _, s := range stateCopy {
+		if err := t.db.UpsertQuotaState(s); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (t *Tracker) persistState() error {

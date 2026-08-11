@@ -120,6 +120,8 @@ func handleEnqueue(database *db.DB, req map[string]interface{}) map[string]inter
         }
 
 	model, _ := req["model"].(string)
+	voiceID, _ := req["voice_id"].(string)
+
 	jobType, _ := req["job_type"].(string)
 	if jobType == "" {
 		jobType = "video"
@@ -152,6 +154,7 @@ func handleEnqueue(database *db.DB, req map[string]interface{}) map[string]inter
 		Prompt:      prompt,
 		Model:       model,
 		JobType:     db.JobType(jobType),
+		VoiceID:     voiceID,
 		Duration:    6,
 		Resolution:  "768P",
 		SymlinkPath: symlinkPath,

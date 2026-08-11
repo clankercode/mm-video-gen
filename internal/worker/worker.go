@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"log"
@@ -221,6 +222,11 @@ func (w *Worker) submitJob(ctx context.Context, job *db.Job) {
 	}
 
 	if resp.BaseResp.StatusCode != 0 {
+		if resp.BaseResp.StatusCode == 1000 {
+			log.Printf("job %s: unexpected API error (will retry): %s", job.TaskID, resp.BaseResp.StatusMsg)
+			time.Sleep(InterCallSleep)
+			return
+		}
 		if quota.ModelHasDailyCap(job.Model) && quota.IsAPISubmissionQuotaExhausted(resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg) {
 			msg := fmt.Sprintf("quota or rate limit (status_code=%d status_msg=%s)", resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg)
 			if err := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); err != nil {
@@ -283,6 +289,11 @@ func (w *Worker) pollJob(ctx context.Context, job *db.Job) {
 	}
 
 	if resp.BaseResp.StatusCode != 0 {
+		if resp.BaseResp.StatusCode == 1000 {
+			log.Printf("job %s: unexpected API error (will retry): %s", job.TaskID, resp.BaseResp.StatusMsg)
+			time.Sleep(InterCallSleep)
+			return
+		}
 		errMsg := fmt.Sprintf("status_code=%d status_msg=%s", resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg)
 		if quota.ModelHasDailyCap(job.Model) && quota.IsAPISubmissionQuotaExhausted(resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg) {
 			log.Printf("query job %s: %s (will retry)", job.TaskID, errMsg)
@@ -473,6 +484,11 @@ func (w *Worker) submitMusicJob(ctx context.Context, job *db.Job) {
 	}
 
 	if resp.BaseResp.StatusCode != 0 {
+		if resp.BaseResp.StatusCode == 1000 {
+			log.Printf("job %s: unexpected API error (will retry): %s", job.TaskID, resp.BaseResp.StatusMsg)
+			time.Sleep(InterCallSleep)
+			return
+		}
 		errMsg := fmt.Sprintf("status_code=%d status_msg=%s", resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg)
 		if quota.ModelHasDailyCap(job.Model) && quota.IsAPISubmissionQuotaExhausted(resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg) {
 			msg := fmt.Sprintf("quota or rate limit: %s", errMsg)
@@ -486,28 +502,26 @@ func (w *Worker) submitMusicJob(ctx context.Context, job *db.Job) {
 		return
 	}
 
-	if resp.TaskID == "" {
-		log.Printf("create music job %s: empty task_id in response", job.TaskID)
-		w.db.UpdateJobFailed(job.TaskID, "create succeeded but task_id was empty")
-		return
-	}
-
-	if err := w.db.UpdateJobMinimaxTaskID(job.TaskID, resp.TaskID); err != nil {
-		log.Printf("store minimax task id for %s: %v", job.TaskID, err)
-		if failErr := w.db.UpdateJobFailed(job.TaskID, fmt.Sprintf("could not persist provider task_id: %v", err)); failErr != nil {
-			log.Printf("mark job failed after persist error %s: %v", job.TaskID, failErr)
+	if resp.Data.Audio != "" {
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, resp.Data.Audio, nil)
+		if err == nil {
+			dlResp, err := w.client.HTTPClient.Do(httpReq)
+			if err == nil && dlResp.StatusCode == http.StatusOK {
+				defer dlResp.Body.Close()
+				outFile, err := os.Create(job.SymlinkPath)
+				if err == nil {
+					io.Copy(outFile, dlResp.Body)
+					outFile.Close()
+					w.db.UpdateJobMarkCompleted(job.TaskID)
+					if quota.ModelHasDailyCap(job.Model) {
+						w.db.IncrementSubmissionCount(job.Model, quota.PeriodKey(time.Now()))
+					}
+					return
+				}
+			}
 		}
-		return
 	}
-	job.MinimaxTaskID = resp.TaskID
-
-	if quota.ModelHasDailyCap(job.Model) {
-		if err := w.db.IncrementSubmissionCount(job.Model, quota.PeriodKey(time.Now())); err != nil {
-			log.Printf("increment submission quota for job %s: %v", job.TaskID, err)
-		}
-	}
-
-	w.pollMusicJob(ctx, job)
+	w.db.UpdateJobFailed(job.TaskID, "music sync download failed or no url returned")
 	time.Sleep(InterCallSleep)
 }
 
@@ -533,6 +547,11 @@ func (w *Worker) pollMusicJob(ctx context.Context, job *db.Job) {
 	}
 
 	if resp.BaseResp.StatusCode != 0 {
+		if resp.BaseResp.StatusCode == 1000 {
+			log.Printf("job %s: unexpected API error (will retry): %s", job.TaskID, resp.BaseResp.StatusMsg)
+			time.Sleep(InterCallSleep)
+			return
+		}
 		errMsg := fmt.Sprintf("status_code=%d status_msg=%s", resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg)
 		if quota.ModelHasDailyCap(job.Model) && quota.IsAPISubmissionQuotaExhausted(resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg) {
 			log.Printf("query music job %s: %s (will retry)", job.TaskID, errMsg)
@@ -686,6 +705,11 @@ func (w *Worker) submitImageJob(ctx context.Context, job *db.Job) {
 	}
 
 	if resp.BaseResp.StatusCode != 0 {
+		if resp.BaseResp.StatusCode == 1000 {
+			log.Printf("job %s: unexpected API error (will retry): %s", job.TaskID, resp.BaseResp.StatusMsg)
+			time.Sleep(InterCallSleep)
+			return
+		}
 		errMsg := fmt.Sprintf("status_code=%d status_msg=%s", resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg)
 		if quota.ModelHasDailyCap(job.Model) && quota.IsAPISubmissionQuotaExhausted(resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg) {
 			msg := fmt.Sprintf("quota or rate limit: %s", errMsg)
@@ -833,6 +857,11 @@ func (w *Worker) submitTTSJob(ctx context.Context, job *db.Job) {
 	}
 
 	if resp.BaseResp.StatusCode != 0 {
+		if resp.BaseResp.StatusCode == 1000 {
+			log.Printf("job %s: unexpected API error (will retry): %s", job.TaskID, resp.BaseResp.StatusMsg)
+			time.Sleep(InterCallSleep)
+			return
+		}
 		errMsg := fmt.Sprintf("status_code=%d status_msg=%s", resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg)
 		if quota.ModelHasDailyCap(job.Model) && quota.IsAPISubmissionQuotaExhausted(resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg) {
 			msg := fmt.Sprintf("quota or rate limit: %s", errMsg)
@@ -846,37 +875,19 @@ func (w *Worker) submitTTSJob(ctx context.Context, job *db.Job) {
 		return
 	}
 
-	if resp.TaskID == 0 {
-		log.Printf("create TTS job %s: empty task_id in response", job.TaskID)
-		w.db.UpdateJobFailed(job.TaskID, "create succeeded but task_id was empty")
-		return
-	}
-
-	taskIDStr := strconv.FormatInt(resp.TaskID, 10)
-	if err := w.db.UpdateJobMinimaxTaskID(job.TaskID, taskIDStr); err != nil {
-		log.Printf("store minimax task id for %s: %v", job.TaskID, err)
-		w.db.UpdateJobFailed(job.TaskID, fmt.Sprintf("could not persist provider task_id: %v", err))
-		return
-	}
-	job.MinimaxTaskID = taskIDStr
-
-	if resp.FileID != 0 {
-		if err := w.db.UpdateJobFileReadyTTS(job.TaskID, strconv.FormatInt(resp.FileID, 10)); err != nil {
-			log.Printf("update job TTS file ready %s: %v", job.TaskID, err)
-			return
-		}
-		job.FileID = strconv.FormatInt(resp.FileID, 10)
-		if quota.ModelHasDailyCap(job.Model) {
-			if err := w.db.IncrementSubmissionCount(job.Model, quota.PeriodKey(time.Now())); err != nil {
-				log.Printf("increment submission quota for job %s: %v", job.TaskID, err)
+	if resp.Data.Audio != "" {
+		audioBytes, err := hex.DecodeString(resp.Data.Audio)
+		if err == nil {
+			if err := os.WriteFile(job.SymlinkPath, audioBytes, 0644); err == nil {
+				w.db.UpdateJobMarkCompleted(job.TaskID)
+				if quota.ModelHasDailyCap(job.Model) {
+					w.db.IncrementSubmissionCount(job.Model, quota.PeriodKey(time.Now()))
+				}
+				return
 			}
 		}
-		w.downloadAndSymlinkTTS(ctx, job, job.FileID)
-		return
 	}
-
-	w.pollTTSJob(ctx, job)
-	time.Sleep(InterCallSleep)
+	w.db.UpdateJobFailed(job.TaskID, "tts sync decode/write failed or no audio returned")
 }
 
 func (w *Worker) pollTTSJob(ctx context.Context, job *db.Job) {
@@ -898,6 +909,11 @@ func (w *Worker) pollTTSJob(ctx context.Context, job *db.Job) {
 	}
 
 	if resp.BaseResp.StatusCode != 0 {
+		if resp.BaseResp.StatusCode == 1000 {
+			log.Printf("job %s: unexpected API error (will retry): %s", job.TaskID, resp.BaseResp.StatusMsg)
+			time.Sleep(InterCallSleep)
+			return
+		}
 		errMsg := fmt.Sprintf("status_code=%d status_msg=%s", resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg)
 		if quota.ModelHasDailyCap(job.Model) && quota.IsAPISubmissionQuotaExhausted(resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg) {
 			log.Printf("query TTS job %s: %s (will retry)", job.TaskID, errMsg)

@@ -81,7 +81,7 @@ Usage:
   mm-video-gen queue-video [--image path_or_URL] "prompt" ./output.mp4
   mm-video-gen queue-image "prompt" ./output.png
   mm-video-gen queue-music "prompt" ./output.mp3
-  mm-video-gen queue-tts   "text"   ./output.mp3
+  mm-video-gen queue-tts [--voice VOICE] "text" ./output.mp3
   mm-video-gen dashboard|dash         (show current queue and quota status)
   mm-video-gen status {job_id}
   mm-video-gen list [pending|completed|failed|all]  (pending = not finished, includes waiting_for_quota)
@@ -184,19 +184,25 @@ func quoteForSystemdEnv(s string) string {
 	return b.String()
 }
 
-func parseQueueArgs(args []string) (prompt, symlinkPath, imageRef, model string, err error) {
+func parseQueueArgs(args []string) (prompt, symlinkPath, imageRef, model, voice string, err error) {
 	var pos []string
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
+		case "--voice":
+			if i+1 >= len(args) {
+				return "", "", "", "", "", fmt.Errorf("--voice needs a value")
+			}
+			voice = args[i+1]
+			i++
 		case "--model":
 			if i+1 >= len(args) {
-				return "", "", "", "", fmt.Errorf("--model needs a value")
+				return "", "", "", "", "", fmt.Errorf("--model needs a value")
 			}
 			model = args[i+1]
 			i++
 		case "--image":
 			if i+1 >= len(args) {
-				return "", "", "", "", fmt.Errorf("--image needs a path or URL")
+				return "", "", "", "", "", fmt.Errorf("--image needs a path or URL")
 			}
 			imageRef = args[i+1]
 			i++
@@ -205,9 +211,9 @@ func parseQueueArgs(args []string) (prompt, symlinkPath, imageRef, model string,
 		}
 	}
 	if len(pos) < 2 {
-		return "", "", "", "", fmt.Errorf("usage: mm-video-gen queue [--image path_or_URL] \"prompt\" ./output.mp4 [--model MODEL]")
+		return "", "", "", "", "", fmt.Errorf("usage: mm-video-gen queue [--image path_or_URL] \"prompt\" ./output.mp4 [--model MODEL]")
 	}
-	return pos[0], pos[1], imageRef, model, nil
+	return pos[0], pos[1], imageRef, model, voice, nil
 }
 
 func loadImageWebP(ref string) ([]byte, error) {
@@ -239,7 +245,7 @@ func loadImageWebP(ref string) ([]byte, error) {
 }
 
 func doQueue(args []string, socketPath string, defaultJobType string) {
-	prompt, symlinkPath, imageRef, model, err := parseQueueArgs(args)
+	prompt, symlinkPath, imageRef, model, voice, err := parseQueueArgs(args)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -263,6 +269,7 @@ func doQueue(args []string, socketPath string, defaultJobType string) {
 		"symlink_path": symlinkPath,
                 "job_type":     defaultJobType,
 		"model":        model,
+                "voice_id":     voice,
 	}
 
 	if imageRef != "" {

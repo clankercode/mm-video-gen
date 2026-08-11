@@ -24,7 +24,9 @@ func TestCreateMusicGeneration_Success(t *testing.T) {
 			t.Fatalf("decode body: %v", err)
 		}
 		json.NewEncoder(w).Encode(CreateMusicResp{
-			TaskID: "music-task-abc",
+			Data: struct {
+				Audio string `json:"audio"`
+			}{Audio: "https://cdn.example.com/music.mp3"},
 			BaseResp: BaseResp{StatusCode: 0, StatusMsg: "success"},
 		})
 	}))
@@ -39,8 +41,9 @@ func TestCreateMusicGeneration_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create music: %v", err)
 	}
-	if resp.TaskID != "music-task-abc" {
-		t.Errorf("task id: got %s", resp.TaskID)
+	audioURL := resp.Data.Audio
+	if audioURL != "https://cdn.example.com/music.mp3" {
+		t.Errorf("audio url: got %s", audioURL)
 	}
 	if receivedBody.Model != ModelMusic25 {
 		t.Errorf("model in body: got %s", receivedBody.Model)
@@ -180,15 +183,16 @@ func TestCreateImageGeneration_Base64Success(t *testing.T) {
 func TestCreateTTS_Success(t *testing.T) {
 	var receivedBody CreateTTSReq
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/t2a_async_v2" {
+		if r.URL.Path != "/v1/t2a_v2" {
 			t.Errorf("path: got %s", r.URL.Path)
 		}
 		if err := json.NewDecoder(r.Body).Decode(&receivedBody); err != nil {
 			t.Fatalf("decode body: %v", err)
 		}
 		json.NewEncoder(w).Encode(CreateTTSResp{
-			TaskID:   12345,
-			FileID:   12345,
+			Data: struct {
+				Audio string `json:"audio"`
+			}{Audio: "https://cdn.example.com/tts.mp3"},
 			BaseResp: BaseResp{StatusCode: 0, StatusMsg: "success"},
 		})
 	}))
@@ -206,11 +210,9 @@ func TestCreateTTS_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create tts: %v", err)
 	}
-	if resp.TaskID != 12345 {
-		t.Errorf("task id: got %d", resp.TaskID)
-	}
-	if resp.FileID != 12345 {
-		t.Errorf("file id: got %d", resp.FileID)
+	audioURL := resp.Data.Audio
+	if audioURL != "https://cdn.example.com/tts.mp3" {
+		t.Errorf("audio url: got %s", audioURL)
 	}
 	if receivedBody.Model != ModelSpeech02HD {
 		t.Errorf("model: got %s", receivedBody.Model)
@@ -220,8 +222,9 @@ func TestCreateTTS_Success(t *testing.T) {
 func TestCreateTTS_ImmediateCompletion(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(CreateTTSResp{
-			TaskID:   0,
-			FileID:   99999,
+			Data: struct {
+				Audio string `json:"audio"`
+			}{Audio: "https://cdn.example.com/tts-immediate.mp3"},
 			BaseResp: BaseResp{StatusCode: 0, StatusMsg: "success"},
 		})
 	}))
@@ -239,11 +242,9 @@ func TestCreateTTS_ImmediateCompletion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create tts: %v", err)
 	}
-	if resp.FileID != 99999 {
-		t.Errorf("file id: got %d", resp.FileID)
-	}
-	if resp.TaskID != 0 {
-		t.Errorf("task id should be 0 for immediate: got %d", resp.TaskID)
+	audioURL := resp.Data.Audio
+	if audioURL != "https://cdn.example.com/tts-immediate.mp3" {
+		t.Errorf("audio url: got %s", audioURL)
 	}
 }
 
@@ -308,7 +309,9 @@ func TestMusicCover_IsValidModel(t *testing.T) {
 			t.Errorf("model: got %s want %s", body.Model, ModelMusicCover)
 		}
 		json.NewEncoder(w).Encode(CreateMusicResp{
-			TaskID:   "cover-task-1",
+			Data: struct {
+				Audio string `json:"audio"`
+			}{Audio: "https://cdn.example.com/cover.mp3"},
 			BaseResp: BaseResp{StatusCode: 0, StatusMsg: "success"},
 		})
 	}))
@@ -323,8 +326,8 @@ func TestMusicCover_IsValidModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create music cover: %v", err)
 	}
-	if resp.TaskID != "cover-task-1" {
-		t.Errorf("task id: got %s", resp.TaskID)
+	if resp.Data.Audio != "https://cdn.example.com/cover.mp3" {
+		t.Errorf("audio url: got %s", resp.Data.Audio)
 	}
 }
 
