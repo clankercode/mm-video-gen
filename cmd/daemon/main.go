@@ -111,6 +111,9 @@ func handleEnqueue(database *db.DB, req map[string]interface{}) map[string]inter
 	if prompt == "" {
 		return map[string]interface{}{"cmd": "error", "msg": "prompt is required"}
 	}
+	if len([]rune(prompt)) > 7000 {
+		return map[string]interface{}{"cmd": "error", "msg": "prompt exceeds 7000 characters"}
+	}
 
 	symlinkPath, _ := req["symlink_path"].(string)
 	if symlinkPath == "" {
@@ -226,8 +229,8 @@ func handleEnqueue(database *db.DB, req map[string]interface{}) map[string]inter
 		job.FirstFrameWebp = raw
 	}
 	if s, ok := req["last_frame_image_webp_b64"].(string); ok && s != "" {
-		if !vm.UsesVideoV2() && db.JobType(jobType) == db.JobTypeVideo {
-			return map[string]interface{}{"cmd": "error", "msg": "last-frame image requires MiniMax-H3"}
+		if db.JobType(jobType) != db.JobTypeVideo || !vm.UsesVideoV2() {
+			return map[string]interface{}{"cmd": "error", "msg": "last-frame image requires MiniMax-H3 video jobs"}
 		}
 		raw, err := base64.StdEncoding.DecodeString(s)
 		if err != nil {

@@ -9,7 +9,7 @@ import (
 	"github.com/art-experiments/mm-video-gen/internal/api"
 )
 
-// MaxClipsPerModelPerPeriod is the local hard cap per spec for tracked Hailuo 2.3 models.
+// MaxClipsPerModelPerPeriod is the local hard cap per tracked model per quota window.
 const MaxClipsPerModelPerPeriod = 3
 
 // EnvQuotaTZ is the environment variable naming the IANA timezone used for quota

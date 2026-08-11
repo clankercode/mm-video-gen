@@ -95,7 +95,11 @@ func (w *Worker) processJob(ctx context.Context, job *db.Job) {
 			w.pollJobByType(ctx, job)
 		}
 	case db.StatusProcessing:
-		if job.FileID != "" {
+		// V2 CDN URLs expire; always re-query for a fresh content.url when we
+		// have a provider task id. v1 keeps using stored numeric file_id.
+		if api.VideoModel(job.Model).UsesVideoV2() && job.MinimaxTaskID != "" {
+			w.pollVideoV2Job(ctx, job)
+		} else if job.FileID != "" {
 			w.downloadByType(ctx, job)
 		} else {
 			w.pollJobByType(ctx, job)
@@ -159,15 +163,11 @@ func (w *Worker) submitJob(ctx context.Context, job *db.Job) {
 		return
 	}
 
-	if quota.ModelHasDailyCap(job.Model) {
-		allowed, remaining := w.quotaTracker.CheckQuota(job.Model)
-		if !allowed {
-			msg := fmt.Sprintf("quota exhausted (%s), API reports %d remaining", job.Model, remaining)
-			if err := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); err != nil {
-				log.Printf("mark job %s waiting_for_quota: %v", job.TaskID, err)
-			}
-			return
+	if allowed, msg := w.checkSubmitQuota(job.Model); !allowed {
+		if err := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); err != nil {
+			log.Printf("mark job %s waiting_for_quota: %v", job.TaskID, err)
 		}
+		return
 	}
 
 	if err := w.db.UpdateJobStatus(job.TaskID, db.StatusQueueing); err != nil {
@@ -280,15 +280,11 @@ func (w *Worker) submitJob(ctx context.Context, job *db.Job) {
 func (w *Worker) submitVideoV2Job(ctx context.Context, job *db.Job) {
 	model := api.VideoModel(job.Model)
 
-	if quota.ModelHasDailyCap(job.Model) {
-		allowed, remaining := w.quotaTracker.CheckQuota(job.Model)
-		if !allowed {
-			msg := fmt.Sprintf("quota exhausted (%s), API reports %d remaining", job.Model, remaining)
-			if err := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); err != nil {
-				log.Printf("mark job %s waiting_for_quota: %v", job.TaskID, err)
-			}
-			return
+	if allowed, msg := w.checkSubmitQuota(job.Model); !allowed {
+		if err := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); err != nil {
+			log.Printf("mark job %s waiting_for_quota: %v", job.TaskID, err)
 		}
+		return
 	}
 
 	if err := w.db.UpdateJobStatus(job.TaskID, db.StatusQueueing); err != nil {
@@ -555,7 +551,7 @@ func (w *Worker) pollVideoV2Job(ctx context.Context, job *db.Job) {
 			w.db.UpdateJobFailed(job.TaskID, "succeeded but no content.url returned")
 			return
 		}
-		// Mark file-ready with the download URL stored in file_id for resume.
+		// Cache URL for observability; next tick re-queries for a fresh URL if needed.
 		if err := w.db.UpdateJobFileReady(job.TaskID, task.Content.URL, 0, 0); err != nil {
 			log.Printf("update job file metadata %s: %v", job.TaskID, err)
 			return
@@ -573,6 +569,10 @@ func (w *Worker) pollVideoV2Job(ctx context.Context, job *db.Job) {
 	case api.V2StatusQueued, api.V2StatusRunning:
 		// still in progress
 	default:
+		if task.Status == "" || task.ID == "" {
+			w.db.UpdateJobFailed(job.TaskID, "v2 query returned empty task id/status")
+			return
+		}
 		log.Printf("unknown v2 status for job %s: %s", job.TaskID, task.Status)
 	}
 
@@ -585,7 +585,10 @@ func (w *Worker) downloadAndSymlinkURL(ctx context.Context, job *db.Job, downloa
 	videoPath := filepath.Join(videoDir, job.TaskID+".mp4")
 
 	if err := w.downloadFile(ctx, downloadURL, videoPath); err != nil {
-		log.Printf("download video %s: %v", downloadURL, err)
+		// Time-limited CDN URLs: leave processing so processJob re-queries V2
+		// for a fresh content.url on the next tick.
+		log.Printf("download video %s: %v (will re-query)", downloadURL, err)
+		time.Sleep(InterCallSleep)
 		return
 	}
 
@@ -602,7 +605,9 @@ func (w *Worker) downloadAndSymlinkURL(ctx context.Context, job *db.Job, downloa
 	}
 
 	if err := w.createSymlink(job.SymlinkPath, videoPath); err != nil {
-		log.Printf("create symlink %s -> %s: %v", job.SymlinkPath, videoPath, err)
+		msg := fmt.Sprintf("create symlink: %v", err)
+		log.Printf("job %s: %s -> %s: %v", job.TaskID, job.SymlinkPath, videoPath, err)
+		w.db.UpdateJobFailed(job.TaskID, msg)
 		return
 	}
 
@@ -612,6 +617,25 @@ func (w *Worker) downloadAndSymlinkURL(ctx context.Context, job *db.Job, downloa
 	}
 
 	log.Printf("job %s completed: %s -> %s", job.TaskID, videoPath, job.SymlinkPath)
+}
+
+// checkSubmitQuota combines local period submission caps with API remains state.
+// When the model is unknown to the API tracker, local cap still applies.
+func (w *Worker) checkSubmitQuota(model string) (allowed bool, msg string) {
+	if !quota.ModelHasDailyCap(model) {
+		return true, ""
+	}
+	period := quota.PeriodKey(time.Now())
+	if n, err := w.db.GetSubmissionCount(model, period); err == nil {
+		if n >= quota.MaxClipsPerModelPerPeriod {
+			return false, fmt.Sprintf("local period cap reached for %s (%d/%d)", model, n, quota.MaxClipsPerModelPerPeriod)
+		}
+	}
+	ok, remaining := w.quotaTracker.CheckQuota(model)
+	if !ok {
+		return false, fmt.Sprintf("quota exhausted (%s), API reports %d remaining", model, remaining)
+	}
+	return true, ""
 }
 
 // isV2QuotaOrRateLimitErr classifies V2 client errors (HTTP status embedded in
@@ -631,7 +655,7 @@ func isV2QuotaOrRateLimitErr(err error) bool {
 	if strings.Contains(s, "rate limit") || strings.Contains(s, "too many requests") {
 		return true
 	}
-	if strings.Contains(s, "insufficient") || strings.Contains(s, "payment required") {
+	if strings.Contains(s, "insufficient balance") || strings.Contains(s, "payment required") || strings.Contains(s, "usage limit") {
 		return true
 	}
 	return false
@@ -642,10 +666,12 @@ func isV2RetryableParamErr(err error) bool {
 		return false
 	}
 	s := strings.ToLower(err.Error())
-	return strings.Contains(s, "parameter") ||
-		strings.Contains(s, "http 422") ||
-		strings.Contains(s, "2013") ||
-		strings.Contains(s, "invalid")
+	// Only retry PNG conversion for image/format signals — not all 422s.
+	return strings.Contains(s, "image") ||
+		strings.Contains(s, "webp") ||
+		strings.Contains(s, "format") ||
+		strings.Contains(s, "media") ||
+		strings.Contains(s, "2013")
 }
 
 func isV2PermanentClientErr(err error) bool {
