@@ -173,33 +173,47 @@ For async or streaming, use the query endpoint pattern: `/v1/query/music_generat
 
 ---
 
-## Text-to-Speech (Async)
+## Text-to-Speech
 
-### POST /v1/t2a_async_v2
+### POST /v1/t2a_v2 (sync — used by this project)
 
-Create async TTS task for long text (up to 1M characters).
+Synchronous TTS. Returns hex-encoded audio inline.
 
 **Models**: `speech-2.8-hd`, `speech-2.8-turbo`, `speech-2.6-hd`, `speech-2.6-turbo`, `speech-02-hd`, `speech-02-turbo`, `speech-01-hd`, `speech-01-turbo`
 
 **Request**:
 ```json
 {
-  "model": "speech-02-hd",
+  "model": "speech-2.8-hd",
   "text": "Hello world, this is a test.",
   "voice_setting": {
-    "voice_id": "English_Graceful_Lady",
+    "voice_id": "Elegant_Man",
     "speed": 1,
     "vol": 1,
     "pitch": 0
   },
   "audio_setting": {
-    "audio_sample_rate": 32000,
+    "sample_rate": 32000,
     "bitrate": 128000,
     "format": "mp3",
     "channel": 1
   }
 }
 ```
+
+**Response**:
+```json
+{
+  "data": {
+    "audio": "hex-encoded..."
+  },
+  "base_resp": {"status_code": 0, "status_msg": "success"}
+}
+```
+
+### POST /v1/t2a_async_v2 (async — long text)
+
+Create async TTS task for long text (up to 1M characters).
 
 **Response**:
 ```json
@@ -211,7 +225,7 @@ Create async TTS task for long text (up to 1M characters).
 }
 ```
 
-### Query TTS Task: GET /v1/t2a_async_v2?task_id={task_id}
+### Query TTS Task: GET /v1/query/t2a_async_query_v2?task_id={task_id}
 
 Use `file_id` with `/v1/files/retrieve?file_id=...` to download when complete.
 

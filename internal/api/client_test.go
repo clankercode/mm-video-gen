@@ -26,7 +26,7 @@ func TestCreateMusicGeneration_Success(t *testing.T) {
 		json.NewEncoder(w).Encode(CreateMusicResp{
 			Data: struct {
 				Audio string `json:"audio"`
-			}{Audio: "https://cdn.example.com/music.mp3"},
+			}{Audio: "66616b652d6d7033"}, // hex("fake-mp3")
 			BaseResp: BaseResp{StatusCode: 0, StatusMsg: "success"},
 		})
 	}))
@@ -41,9 +41,9 @@ func TestCreateMusicGeneration_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create music: %v", err)
 	}
-	audioURL := resp.Data.Audio
-	if audioURL != "https://cdn.example.com/music.mp3" {
-		t.Errorf("audio url: got %s", audioURL)
+	audio := resp.Data.Audio
+	if audio != "66616b652d6d7033" {
+		t.Errorf("audio: got %s", audio)
 	}
 	if receivedBody.Model != ModelMusic25 {
 		t.Errorf("model in body: got %s", receivedBody.Model)
@@ -192,7 +192,7 @@ func TestCreateTTS_Success(t *testing.T) {
 		json.NewEncoder(w).Encode(CreateTTSResp{
 			Data: struct {
 				Audio string `json:"audio"`
-			}{Audio: "https://cdn.example.com/tts.mp3"},
+			}{Audio: "66616b652d747473"}, // hex("fake-tts")
 			BaseResp: BaseResp{StatusCode: 0, StatusMsg: "success"},
 		})
 	}))
@@ -210,9 +210,9 @@ func TestCreateTTS_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create tts: %v", err)
 	}
-	audioURL := resp.Data.Audio
-	if audioURL != "https://cdn.example.com/tts.mp3" {
-		t.Errorf("audio url: got %s", audioURL)
+	audio := resp.Data.Audio
+	if audio != "66616b652d747473" {
+		t.Errorf("audio: got %s", audio)
 	}
 	if receivedBody.Model != ModelSpeech02HD {
 		t.Errorf("model: got %s", receivedBody.Model)
@@ -224,7 +224,7 @@ func TestCreateTTS_ImmediateCompletion(t *testing.T) {
 		json.NewEncoder(w).Encode(CreateTTSResp{
 			Data: struct {
 				Audio string `json:"audio"`
-			}{Audio: "https://cdn.example.com/tts-immediate.mp3"},
+			}{Audio: "aabbcc"},
 			BaseResp: BaseResp{StatusCode: 0, StatusMsg: "success"},
 		})
 	}))
@@ -242,9 +242,8 @@ func TestCreateTTS_ImmediateCompletion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create tts: %v", err)
 	}
-	audioURL := resp.Data.Audio
-	if audioURL != "https://cdn.example.com/tts-immediate.mp3" {
-		t.Errorf("audio url: got %s", audioURL)
+	if resp.Data.Audio != "aabbcc" {
+		t.Errorf("audio: got %s", resp.Data.Audio)
 	}
 }
 
@@ -311,7 +310,7 @@ func TestMusicCover_IsValidModel(t *testing.T) {
 		json.NewEncoder(w).Encode(CreateMusicResp{
 			Data: struct {
 				Audio string `json:"audio"`
-			}{Audio: "https://cdn.example.com/cover.mp3"},
+			}{Audio: "636f766572"}, // hex("cover")
 			BaseResp: BaseResp{StatusCode: 0, StatusMsg: "success"},
 		})
 	}))
@@ -326,8 +325,8 @@ func TestMusicCover_IsValidModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create music cover: %v", err)
 	}
-	if resp.Data.Audio != "https://cdn.example.com/cover.mp3" {
-		t.Errorf("audio url: got %s", resp.Data.Audio)
+	if resp.Data.Audio != "636f766572" {
+		t.Errorf("audio: got %s", resp.Data.Audio)
 	}
 }
 

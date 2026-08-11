@@ -58,14 +58,20 @@ func (t *Tracker) CheckAndUpdate(ctx context.Context) error {
 
 func (t *Tracker) updateFromResponse(resp *QuotaAPIResponse) error {
 	t.mu.Lock()
-	
+
 	now := time.Now()
 	for _, mr := range resp.ModelRemains {
 		modelName := mr.ModelName
-		if modelName == "MiniMax-Hailuo-2.3-Fast-6s-768p" { modelName = "MiniMax-Hailuo-2.3-Fast" }
-		if modelName == "MiniMax-Hailuo-2.3-6s-768p" { modelName = "MiniMax-Hailuo-2.3" }
-		if modelName == "speech-hd" { modelName = "speech-2.8-hd" }
-		
+		if modelName == "MiniMax-Hailuo-2.3-Fast-6s-768p" {
+			modelName = "MiniMax-Hailuo-2.3-Fast"
+		}
+		if modelName == "MiniMax-Hailuo-2.3-6s-768p" {
+			modelName = "MiniMax-Hailuo-2.3"
+		}
+		if modelName == "speech-hd" {
+			modelName = "speech-2.8-hd"
+		}
+
 		prev, exists := t.state[modelName]
 
 		newState := &db.QuotaState{
@@ -92,13 +98,13 @@ func (t *Tracker) updateFromResponse(resp *QuotaAPIResponse) error {
 	}
 
 	t.lastFetch = now
-	
+
 	// Copy state to persist without holding lock
 	stateCopy := make([]*db.QuotaState, 0, len(t.state))
 	for _, s := range t.state {
 		stateCopy = append(stateCopy, s)
 	}
-	
+
 	t.mu.Unlock()
 
 	for _, s := range stateCopy {

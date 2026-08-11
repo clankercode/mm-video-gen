@@ -82,7 +82,11 @@ func ModelHasDailyCap(model string) bool {
 	switch model {
 	case string(api.ModelHailuo23), string(api.ModelHailuo23Fast),
 		"music-2.5", "music-2.6", "music-cover",
-		"image-01", "speech-02-hd", "speech-01-hd":
+		"image-01",
+		"speech-2.8-hd", "speech-2.8-turbo",
+		"speech-2.6-hd", "speech-2.6-turbo",
+		"speech-02-hd", "speech-02-turbo",
+		"speech-01-hd", "speech-01-turbo":
 		return true
 	default:
 		return false

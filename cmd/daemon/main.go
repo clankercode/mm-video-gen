@@ -134,7 +134,9 @@ func handleEnqueue(database *db.DB, req map[string]interface{}) map[string]inter
 		}
 	case db.JobTypeMusic:
 		if model != string(api.ModelMusic25) && model != string(api.ModelMusic26) && model != string(api.ModelMusicCover) {
-			log.Printf("model %q not recognized for music, defaulting to music-2.5", model)
+			if model != "" {
+				log.Printf("model %q not recognized for music, defaulting to music-2.6", model)
+			}
 			model = string(api.ModelMusic26)
 		}
 	case db.JobTypeImage:

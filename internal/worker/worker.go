@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/art-experiments/mm-video-gen/internal/api"
@@ -462,9 +463,10 @@ func (w *Worker) submitMusicJob(ctx context.Context, job *db.Job) {
 	}
 
 	createReq := api.CreateMusicReq{
-		Model:  api.MusicModel(job.Model),
-		Prompt: job.Prompt,
+		Model:          api.MusicModel(job.Model),
+		Prompt:         job.Prompt,
 		IsInstrumental: true,
+		OutputFormat:   "hex",
 	}
 
 	resp, err := w.client.CreateMusicGeneration(ctx, createReq)
@@ -502,27 +504,13 @@ func (w *Worker) submitMusicJob(ctx context.Context, job *db.Job) {
 		return
 	}
 
-	if resp.Data.Audio != "" {
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, resp.Data.Audio, nil)
-		if err == nil {
-			dlResp, err := w.client.HTTPClient.Do(httpReq)
-			if err == nil && dlResp.StatusCode == http.StatusOK {
-				defer dlResp.Body.Close()
-				outFile, err := os.Create(job.SymlinkPath)
-				if err == nil {
-					io.Copy(outFile, dlResp.Body)
-					outFile.Close()
-					w.db.UpdateJobMarkCompleted(job.TaskID)
-					if quota.ModelHasDailyCap(job.Model) {
-						w.db.IncrementSubmissionCount(job.Model, quota.PeriodKey(time.Now()))
-					}
-					return
-				}
-			}
-		}
+	if resp.Data.Audio == "" {
+		log.Printf("create music job %s: empty audio in response", job.TaskID)
+		w.db.UpdateJobFailed(job.TaskID, "create succeeded but audio was empty")
+		return
 	}
-	w.db.UpdateJobFailed(job.TaskID, "music sync download failed or no url returned")
-	time.Sleep(InterCallSleep)
+
+	w.completeSyncAudioJob(ctx, job, resp.Data.Audio, "music", "mp3")
 }
 
 func (w *Worker) pollMusicJob(ctx context.Context, job *db.Job) {
@@ -834,9 +822,9 @@ func (w *Worker) submitTTSJob(ctx context.Context, job *db.Job) {
 
 	req := api.CreateTTSReq{
 		Model: api.TTSModel(job.Model),
-		Text: job.Prompt,
+		Text:  job.Prompt,
 		VoiceSetting: api.TTSVoiceSetting{
-			VoiceID: "Elegant_Man",
+			VoiceID: voiceIDOrDefault(job.VoiceID),
 		},
 	}
 
@@ -875,19 +863,95 @@ func (w *Worker) submitTTSJob(ctx context.Context, job *db.Job) {
 		return
 	}
 
-	if resp.Data.Audio != "" {
-		audioBytes, err := hex.DecodeString(resp.Data.Audio)
-		if err == nil {
-			if err := os.WriteFile(job.SymlinkPath, audioBytes, 0644); err == nil {
-				w.db.UpdateJobMarkCompleted(job.TaskID)
-				if quota.ModelHasDailyCap(job.Model) {
-					w.db.IncrementSubmissionCount(job.Model, quota.PeriodKey(time.Now()))
-				}
-				return
-			}
+	if resp.Data.Audio == "" {
+		log.Printf("create TTS job %s: empty audio in response", job.TaskID)
+		w.db.UpdateJobFailed(job.TaskID, "create succeeded but audio was empty")
+		return
+	}
+
+	ext := "mp3"
+	if job.AudioFormat != "" {
+		ext = job.AudioFormat
+	}
+	w.completeSyncAudioJob(ctx, job, resp.Data.Audio, "tts", ext)
+}
+
+func voiceIDOrDefault(voiceID string) string {
+	if voiceID == "" {
+		return "Elegant_Man"
+	}
+	return voiceID
+}
+
+// completeSyncAudioJob finishes music/TTS jobs whose create endpoint returns audio
+// inline. Audio may be hex-encoded bytes (MiniMax default) or an http(s) URL.
+func (w *Worker) completeSyncAudioJob(ctx context.Context, job *db.Job, audio, subdir, ext string) {
+	dir := filepath.Join(os.ExpandEnv("$HOME/.local/share/mm-video-gen"), subdir)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		log.Printf("job %s: mkdir %s: %v", job.TaskID, dir, err)
+		w.db.UpdateJobFailed(job.TaskID, fmt.Sprintf("mkdir: %v", err))
+		return
+	}
+	outPath := filepath.Join(dir, job.TaskID+"."+ext)
+
+	if strings.HasPrefix(audio, "http://") || strings.HasPrefix(audio, "https://") {
+		if err := w.downloadFile(ctx, audio, outPath); err != nil {
+			// Provider already charged; fail rather than resubmitting create.
+			msg := fmt.Sprintf("download audio: %v", err)
+			log.Printf("job %s: %s", job.TaskID, msg)
+			w.db.UpdateJobFailed(job.TaskID, msg)
+			return
+		}
+	} else {
+		audioBytes, err := hex.DecodeString(audio)
+		if err != nil {
+			msg := fmt.Sprintf("hex decode audio: %v", err)
+			log.Printf("job %s: %s", job.TaskID, msg)
+			w.db.UpdateJobFailed(job.TaskID, msg)
+			return
+		}
+		if len(audioBytes) == 0 {
+			w.db.UpdateJobFailed(job.TaskID, "decoded audio empty")
+			return
+		}
+		if err := os.WriteFile(outPath, audioBytes, 0644); err != nil {
+			msg := fmt.Sprintf("write audio: %v", err)
+			log.Printf("job %s: %s", job.TaskID, msg)
+			w.db.UpdateJobFailed(job.TaskID, msg)
+			return
 		}
 	}
-	w.db.UpdateJobFailed(job.TaskID, "tts sync decode/write failed or no audio returned")
+
+	fi, statErr := os.Stat(outPath)
+	if statErr != nil || fi.Size() == 0 {
+		msg := "saved audio missing or empty"
+		if statErr != nil {
+			msg = fmt.Sprintf("saved audio missing: %v", statErr)
+		}
+		log.Printf("job %s: %s", job.TaskID, msg)
+		w.db.UpdateJobFailed(job.TaskID, msg)
+		return
+	}
+
+	if err := w.createSymlink(job.SymlinkPath, outPath); err != nil {
+		msg := fmt.Sprintf("create symlink: %v", err)
+		log.Printf("job %s: %s -> %s: %v", job.TaskID, job.SymlinkPath, outPath, err)
+		w.db.UpdateJobFailed(job.TaskID, msg)
+		return
+	}
+
+	if err := w.db.UpdateJobMarkCompleted(job.TaskID); err != nil {
+		log.Printf("mark job completed %s: %v", job.TaskID, err)
+		return
+	}
+
+	if quota.ModelHasDailyCap(job.Model) {
+		if err := w.db.IncrementSubmissionCount(job.Model, quota.PeriodKey(time.Now())); err != nil {
+			log.Printf("increment submission quota for job %s: %v", job.TaskID, err)
+		}
+	}
+
+	log.Printf("job %s completed: %s -> %s", job.TaskID, outPath, job.SymlinkPath)
 }
 
 func (w *Worker) pollTTSJob(ctx context.Context, job *db.Job) {
