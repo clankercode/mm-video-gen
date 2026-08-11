@@ -80,7 +80,8 @@ func PeriodKeyInLocation(now time.Time, loc *time.Location) string {
 // ModelHasDailyCap reports whether the model has a submission quota that should be tracked.
 func ModelHasDailyCap(model string) bool {
 	switch model {
-	case string(api.ModelHailuo23), string(api.ModelHailuo23Fast),
+	case string(api.ModelH3),
+		string(api.ModelHailuo23), string(api.ModelHailuo23Fast),
 		"music-2.5", "music-2.6", "music-cover",
 		"image-01",
 		"speech-2.8-hd", "speech-2.8-turbo",

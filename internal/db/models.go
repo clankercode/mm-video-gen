@@ -34,8 +34,10 @@ type Job struct {
 	Model          string     `json:"model"`
 	Duration       int        `json:"duration"`
 	Resolution     string     `json:"resolution"`
+	Ratio          string     `json:"ratio,omitempty"`
 	SymlinkPath    string     `json:"symlink_path"`
 	FirstFrameWebp []byte     `json:"-"` // lossy WebP for I2V; omitted from list/status JSON
+	LastFrameWebp  []byte     `json:"-"` // optional last-frame WebP for H3 fl2v
 	Status         JobStatus  `json:"status"`
 	FileID         string     `json:"file_id,omitempty"`
 	VideoWidth     int        `json:"video_width,omitempty"`

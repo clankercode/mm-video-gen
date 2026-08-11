@@ -136,7 +136,12 @@ func (w *Worker) pollJobByType(ctx context.Context, job *db.Job) {
 func (w *Worker) downloadByType(ctx context.Context, job *db.Job) {
 	switch job.JobType {
 	case db.JobTypeVideo, "":
-		w.downloadAndSymlink(ctx, job, job.FileID)
+		// V2 stores the download URL in file_id; v1 stores a numeric file id.
+		if strings.HasPrefix(job.FileID, "http://") || strings.HasPrefix(job.FileID, "https://") {
+			w.downloadAndSymlinkURL(ctx, job, job.FileID)
+		} else {
+			w.downloadAndSymlink(ctx, job, job.FileID)
+		}
 	case db.JobTypeMusic:
 		w.downloadAndSymlinkMusic(ctx, job, job.FileID)
 	case db.JobTypeImage:
@@ -149,6 +154,11 @@ func (w *Worker) downloadByType(ctx context.Context, job *db.Job) {
 }
 
 func (w *Worker) submitJob(ctx context.Context, job *db.Job) {
+	if api.VideoModel(job.Model).UsesVideoV2() {
+		w.submitVideoV2Job(ctx, job)
+		return
+	}
+
 	if quota.ModelHasDailyCap(job.Model) {
 		allowed, remaining := w.quotaTracker.CheckQuota(job.Model)
 		if !allowed {
@@ -167,7 +177,7 @@ func (w *Worker) submitJob(ctx context.Context, job *db.Job) {
 
 	duration := job.Duration
 	if duration == 0 {
-		duration = 6
+		duration = api.VideoModel(job.Model).DefaultDuration()
 	}
 
 	createReq := api.CreateVideoReq{
@@ -267,7 +277,194 @@ func (w *Worker) submitJob(ctx context.Context, job *db.Job) {
 	time.Sleep(InterCallSleep)
 }
 
+func (w *Worker) submitVideoV2Job(ctx context.Context, job *db.Job) {
+	model := api.VideoModel(job.Model)
+
+	if quota.ModelHasDailyCap(job.Model) {
+		allowed, remaining := w.quotaTracker.CheckQuota(job.Model)
+		if !allowed {
+			msg := fmt.Sprintf("quota exhausted (%s), API reports %d remaining", job.Model, remaining)
+			if err := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); err != nil {
+				log.Printf("mark job %s waiting_for_quota: %v", job.TaskID, err)
+			}
+			return
+		}
+	}
+
+	if err := w.db.UpdateJobStatus(job.TaskID, db.StatusQueueing); err != nil {
+		log.Printf("update job %s to queueing: %v", job.TaskID, err)
+		return
+	}
+
+	duration := job.Duration
+	if duration == 0 {
+		duration = model.DefaultDuration()
+	}
+	resolution := job.Resolution
+	if resolution == "" {
+		resolution = model.DefaultResolution()
+	}
+
+	content := []api.VideoContentItem{
+		{Type: api.ContentTypeText, Text: job.Prompt},
+	}
+	hasFrame := len(job.FirstFrameWebp) > 0 || len(job.LastFrameWebp) > 0
+	if len(job.FirstFrameWebp) > 0 {
+		content = append(content, api.VideoContentItem{
+			Type:     api.ContentTypeImageURL,
+			ImageURL: &api.MediaURL{URL: images.DataURLWebP(job.FirstFrameWebp)},
+			Role:     api.RoleFirstFrame,
+		})
+	}
+	if len(job.LastFrameWebp) > 0 {
+		content = append(content, api.VideoContentItem{
+			Type:     api.ContentTypeImageURL,
+			ImageURL: &api.MediaURL{URL: images.DataURLWebP(job.LastFrameWebp)},
+			Role:     api.RoleLastFrame,
+		})
+	}
+
+	ratio := job.Ratio
+	if hasFrame {
+		// i2v / fl2v: aspect comes from the image(s); adaptive is required/ignored.
+		ratio = "adaptive"
+	} else if ratio == "" || ratio == "adaptive" {
+		// t2v: ratio is required and cannot be adaptive.
+		ratio = model.DefaultRatio()
+		if ratio == "" {
+			ratio = "16:9"
+		}
+	}
+
+	createReq := api.CreateVideoV2Req{
+		Model:      model,
+		Content:    content,
+		Resolution: resolution,
+		Duration:   duration,
+		Ratio:      ratio,
+	}
+
+	resp, err := w.client.CreateVideoGenerationV2(ctx, createReq)
+	if err != nil {
+		log.Printf("create v2 video job %s: %v", job.TaskID, err)
+		if isV2QuotaOrRateLimitErr(err) {
+			msg := fmt.Sprintf("quota or rate limit from v2 create: %v", err)
+			if derr := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); derr != nil {
+				log.Printf("mark job %s waiting_for_quota: %v", job.TaskID, derr)
+			}
+			return
+		}
+		// Retry once with PNG frames if data-url webp was rejected.
+		if hasFrame && isV2RetryableParamErr(err) {
+			if retryReq, ok := w.v2ReqWithPNGFrames(createReq, job); ok {
+				resp, err = w.client.CreateVideoGenerationV2(ctx, retryReq)
+				if err == nil {
+					goto created
+				}
+				log.Printf("create v2 video job %s (PNG retry): %v", job.TaskID, err)
+				if isV2QuotaOrRateLimitErr(err) {
+					msg := fmt.Sprintf("quota or rate limit from v2 create (PNG retry): %v", err)
+					if derr := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); derr != nil {
+						log.Printf("mark job %s waiting_for_quota: %v", job.TaskID, derr)
+					}
+					return
+				}
+			}
+		}
+		if isV2PermanentClientErr(err) {
+			w.db.UpdateJobFailed(job.TaskID, err.Error())
+			return
+		}
+		// Transient transport/5xx: leave queueing so next tick resubmits.
+		if revertErr := w.db.UpdateJobStatus(job.TaskID, db.StatusPending); revertErr != nil {
+			log.Printf("revert job %s to pending: %v", job.TaskID, revertErr)
+		}
+		return
+	}
+
+created:
+	if resp.BaseResp.StatusCode != 0 {
+		if resp.BaseResp.StatusCode == 1000 {
+			log.Printf("job %s: unexpected API error (will retry): %s", job.TaskID, resp.BaseResp.StatusMsg)
+			time.Sleep(InterCallSleep)
+			return
+		}
+		if quota.ModelHasDailyCap(job.Model) && quota.IsAPISubmissionQuotaExhausted(resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg) {
+			msg := fmt.Sprintf("quota or rate limit (status_code=%d status_msg=%s)", resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg)
+			if err := w.db.UpdateJobWaitingForQuota(job.TaskID, msg); err != nil {
+				log.Printf("mark job %s waiting_for_quota: %v", job.TaskID, err)
+			}
+			return
+		}
+		errMsg := fmt.Sprintf("status_code=%d status_msg=%s", resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg)
+		log.Printf("create v2 video job %s failed: %s", job.TaskID, errMsg)
+		w.db.UpdateJobFailed(job.TaskID, errMsg)
+		return
+	}
+
+	if resp.TaskID == "" {
+		log.Printf("create v2 video job %s: empty task_id in response", job.TaskID)
+		w.db.UpdateJobFailed(job.TaskID, "create succeeded but task_id was empty")
+		return
+	}
+
+	if err := w.db.UpdateJobMinimaxTaskID(job.TaskID, resp.TaskID); err != nil {
+		log.Printf("store minimax task id for %s: %v", job.TaskID, err)
+		msg := fmt.Sprintf("could not persist provider task_id (orphaned remote task %s): %v", resp.TaskID, err)
+		if failErr := w.db.UpdateJobFailed(job.TaskID, msg); failErr != nil {
+			log.Printf("mark job failed after persist error %s: %v", job.TaskID, failErr)
+		}
+		return
+	}
+	job.MinimaxTaskID = resp.TaskID
+
+	if quota.ModelHasDailyCap(job.Model) {
+		if err := w.db.IncrementSubmissionCount(job.Model, quota.PeriodKey(time.Now())); err != nil {
+			log.Printf("increment submission quota for job %s: %v", job.TaskID, err)
+		}
+	}
+
+	w.pollVideoV2Job(ctx, job)
+	time.Sleep(InterCallSleep)
+}
+
+func (w *Worker) v2ReqWithPNGFrames(req api.CreateVideoV2Req, job *db.Job) (api.CreateVideoV2Req, bool) {
+	out := req
+	out.Content = make([]api.VideoContentItem, 0, len(req.Content))
+	changed := false
+	for _, item := range req.Content {
+		if item.Type != api.ContentTypeImageURL {
+			out.Content = append(out.Content, item)
+			continue
+		}
+		var src []byte
+		switch item.Role {
+		case api.RoleLastFrame:
+			src = job.LastFrameWebp
+		default:
+			src = job.FirstFrameWebp
+		}
+		if len(src) == 0 {
+			out.Content = append(out.Content, item)
+			continue
+		}
+		pngBytes, err := images.WebPToPNGBytes(src)
+		if err != nil {
+			return req, false
+		}
+		item.ImageURL = &api.MediaURL{URL: images.DataURLPNG(pngBytes)}
+		out.Content = append(out.Content, item)
+		changed = true
+	}
+	return out, changed
+}
+
 func (w *Worker) pollJob(ctx context.Context, job *db.Job) {
+	if api.VideoModel(job.Model).UsesVideoV2() {
+		w.pollVideoV2Job(ctx, job)
+		return
+	}
+
 	if job.MinimaxTaskID == "" {
 		msg := "missing provider task_id in database; cancel this job and enqueue again"
 		if err := w.db.UpdateJobFailed(job.TaskID, msg); err != nil {
@@ -327,6 +524,146 @@ func (w *Worker) pollJob(ctx context.Context, job *db.Job) {
 	}
 
 	time.Sleep(InterCallSleep)
+}
+
+func (w *Worker) pollVideoV2Job(ctx context.Context, job *db.Job) {
+	if job.MinimaxTaskID == "" {
+		msg := "missing provider task_id in database; cancel this job and enqueue again"
+		if err := w.db.UpdateJobFailed(job.TaskID, msg); err != nil {
+			log.Printf("mark job failed (no minimax id) %s: %v", job.TaskID, err)
+		}
+		return
+	}
+
+	if err := w.db.UpdateJobStatus(job.TaskID, db.StatusProcessing); err != nil {
+		log.Printf("update job %s to processing: %v", job.TaskID, err)
+		return
+	}
+
+	resp, err := w.client.QueryVideoGenerationV2(ctx, job.MinimaxTaskID)
+	if err != nil {
+		log.Printf("query v2 job %s (minimax %s): %v", job.TaskID, job.MinimaxTaskID, err)
+		// Rate-limit / transient query errors: leave processing and retry next tick.
+		time.Sleep(InterCallSleep)
+		return
+	}
+
+	task := resp.Task
+	switch task.Status {
+	case api.V2StatusSucceeded:
+		if task.Content == nil || task.Content.URL == "" {
+			w.db.UpdateJobFailed(job.TaskID, "succeeded but no content.url returned")
+			return
+		}
+		// Mark file-ready with the download URL stored in file_id for resume.
+		if err := w.db.UpdateJobFileReady(job.TaskID, task.Content.URL, 0, 0); err != nil {
+			log.Printf("update job file metadata %s: %v", job.TaskID, err)
+			return
+		}
+		job.FileID = task.Content.URL
+		w.downloadAndSymlinkURL(ctx, job, task.Content.URL)
+	case api.V2StatusFailed:
+		msg := "video generation failed"
+		if task.Error != nil {
+			msg = fmt.Sprintf("video generation failed: %s (%s)", task.Error.Message, task.Error.Code)
+		}
+		w.db.UpdateJobFailed(job.TaskID, msg)
+	case api.V2StatusCancelled:
+		w.db.UpdateJobFailed(job.TaskID, "video generation cancelled by provider")
+	case api.V2StatusQueued, api.V2StatusRunning:
+		// still in progress
+	default:
+		log.Printf("unknown v2 status for job %s: %s", job.TaskID, task.Status)
+	}
+
+	time.Sleep(InterCallSleep)
+}
+
+func (w *Worker) downloadAndSymlinkURL(ctx context.Context, job *db.Job, downloadURL string) {
+	videoDir := os.ExpandEnv("$HOME/.local/share/mm-video-gen/videos")
+	os.MkdirAll(videoDir, 0755)
+	videoPath := filepath.Join(videoDir, job.TaskID+".mp4")
+
+	if err := w.downloadFile(ctx, downloadURL, videoPath); err != nil {
+		log.Printf("download video %s: %v", downloadURL, err)
+		return
+	}
+
+	fi, statErr := os.Stat(videoPath)
+	if statErr != nil || fi.Size() == 0 {
+		msg := "downloaded file missing or empty"
+		if statErr != nil {
+			msg = fmt.Sprintf("downloaded file missing: %v", statErr)
+		}
+		if failErr := w.db.UpdateJobFailed(job.TaskID, msg); failErr != nil {
+			log.Printf("mark job failed after empty download %s: %v", job.TaskID, failErr)
+		}
+		return
+	}
+
+	if err := w.createSymlink(job.SymlinkPath, videoPath); err != nil {
+		log.Printf("create symlink %s -> %s: %v", job.SymlinkPath, videoPath, err)
+		return
+	}
+
+	if err := w.db.UpdateJobMarkCompleted(job.TaskID); err != nil {
+		log.Printf("mark job completed %s: %v", job.TaskID, err)
+		return
+	}
+
+	log.Printf("job %s completed: %s -> %s", job.TaskID, videoPath, job.SymlinkPath)
+}
+
+// isV2QuotaOrRateLimitErr classifies V2 client errors (HTTP status embedded in
+// the error string) that should defer the job rather than hard-fail/retry-create.
+func isV2QuotaOrRateLimitErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if quota.NetworkErrSuggestsQuota(err) {
+		return true
+	}
+	s := strings.ToLower(err.Error())
+	// V2 uses standard HTTP status codes for these cases.
+	if strings.Contains(s, "http 429") || strings.Contains(s, "http 402") {
+		return true
+	}
+	if strings.Contains(s, "rate limit") || strings.Contains(s, "too many requests") {
+		return true
+	}
+	if strings.Contains(s, "insufficient") || strings.Contains(s, "payment required") {
+		return true
+	}
+	return false
+}
+
+func isV2RetryableParamErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "parameter") ||
+		strings.Contains(s, "http 422") ||
+		strings.Contains(s, "2013") ||
+		strings.Contains(s, "invalid")
+}
+
+func isV2PermanentClientErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	// Auth / forbidden / unprocessable after retries should not spin forever.
+	if strings.Contains(s, "http 401") || strings.Contains(s, "http 403") {
+		return true
+	}
+	if strings.Contains(s, "http 400") || strings.Contains(s, "http 422") {
+		return true
+	}
+	if strings.Contains(s, "authentication") || strings.Contains(s, "invalid api key") {
+		return true
+	}
+	return false
 }
 
 func (w *Worker) downloadAndSymlink(ctx context.Context, job *db.Job, fileID string) {

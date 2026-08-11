@@ -1,60 +1,54 @@
 # MiniMax video generation API (research notes)
 
-Captured **2026-04-16** from official MiniMax platform documentation for implementing and maintaining `mm-video-gen`.
+Captured **2026-08-11** from official MiniMax platform documentation for implementing and maintaining `mm-video-gen`.
 
-## End-to-end workflow (authoritative)
+Sources: [llms.txt](https://platform.minimax.io/docs/llms.txt), [Video Generation guide](https://platform.minimax.io/docs/guides/video-generation.md), [V2 OpenAPI](https://platform.minimax.io/docs/api-reference/video/generation/api/v2-video-generation.json).
 
-Per [Video generation intro](https://platform.minimax.io/docs/api-reference/video-generation-intro), generation is **asynchronous** and uses three steps:
+## Two API generations
 
-1. **Create** a video generation task (text-to-video, image-to-video, etc.). On success the API returns a **`task_id`** owned by MiniMax.
-2. **Query** task status with that **`task_id`**. When status is success, a **`file_id`** is returned for the generated video.
-3. **Download** using file management / retrieve with the **`file_id`**.
+### V2 — MiniMax-H3 (current default in this repo)
 
-Implication for clients: the **`task_id` returned from create** is what must be passed to the query endpoint, **not** an application-generated correlation id unless the provider explicitly documents otherwise.
+Async multimodal video generation:
 
-## Query task status
+1. **Create** `POST /v2/video_generation` → `task_id`
+2. **Query** `GET /v2/query/video_generation/{task_id}` → `task.status`, on success `task.content.url`
+3. **Download** from `content.url` directly (no `/v1/files/retrieve`)
 
-Source: [Query video generation task status](https://platform.minimax.io/docs/api-reference/video-generation-query) (OpenAPI excerpt on platform).
+Statuses: `queued`, `running`, `succeeded`, `failed`, `cancelled`.
 
-- **Method / URL:** `GET https://api.minimax.io/v1/query/video_generation`
-- **Query parameter:** `task_id` (string, required) — “The task ID to query. Only tasks created under the current account can be queried.”
-- **Response fields (subset):** `task_id`, `status`, `file_id` (on success), `video_width`, `video_height`, `base_resp` (`status_code`, `status_msg`).
-- **Status enum (string):** `Preparing`, `Queueing`, `Processing`, `Success`, `Fail`.
-- **Example `task_id` / `file_id`:** numeric strings (e.g. `176843862716480`), not the client’s local job ids.
+Model: `MiniMax-H3` only (enum in OpenAPI).
 
-**Base_resp status codes** (query, non-exhaustive from doc):
+Request body:
 
-| Code | Meaning |
-|------|---------|
-| 0 | Success |
-| 1002 | Rate limit — retry later |
-| 1004 | Authentication failed |
-| 1026 | Sensitive content in input |
-| 1027 | Sensitive content in generated video |
+- `model`, `content[]`, `resolution` (`768P`|`2K`), `duration` (4–15 int) required
+- `ratio`: t2v required non-`adaptive` (`21:9`|`16:9`|`4:3`|`1:1`|`3:4`|`9:16`); i2v always treated as `adaptive`
+- `content` items: `type` = `text`|`image_url`|`video_url`|`audio_url`; roles `first_frame`|`last_frame`|`reference_*`
+- Every request needs one non-empty `text` item
 
-## Base URL
+Create response is `{ "task_id": "..." }` (HTTP errors use OAI-style bodies, not v1 `base_resp`).
 
-OpenAPI `servers` list **`https://api.minimax.io`** (same as this repo’s `internal/api` client default).
+Also available (not implemented in mm-video-gen yet): H3-Context-IR, video regeneration 768P→2K, list/delete tasks, reference-to-video with video/audio refs.
 
-## Auth
+### V1 — Hailuo / T2V (still supported)
 
-`Authorization: Bearer <API_KEY>` per OpenAPI security scheme.
+1. **Create** `POST /v1/video_generation` → `task_id` + `base_resp`
+2. **Query** `GET /v1/query/video_generation?task_id=` → statuses `Preparing`|`Queueing`|`Processing`|`Success`|`Fail` + `file_id`
+3. **Retrieve** `GET /v1/files/retrieve?file_id=` → `download_url`
 
-## Further reading
+Models: `MiniMax-Hailuo-2.3`, `MiniMax-Hailuo-2.3-Fast`, `MiniMax-Hailuo-02`, `T2V-01`, `T2V-01-Director`.
 
-- Documentation index for automated discovery: `https://platform.minimax.io/docs/llms.txt`
-- Official MCP (separate product): `https://github.com/MiniMax-AI/MiniMax-MCP`
+I2V via `first_frame_image` data URL or public URL.
 
-## Image-to-video (`first_frame_image`)
+## Base URL / auth
 
-Per [Image-to-Video Task](https://platform.minimax.io/docs/api-reference/video-generation-i2v) OpenAPI, **`POST /v1/video_generation`** accepts **`first_frame_image`**: a public URL or a Base64 **data URL** (`data:image/jpeg;base64,...`). Documented raster formats: **JPG, JPEG, PNG, WebP**; size under **20 MB**; short edge and aspect-ratio constraints apply per provider docs.
+- Base: `https://api.minimax.io`
+- Auth: `Authorization: Bearer <key>`
 
 ## Implementation note (this repo)
 
-The daemon stores a **client job id** (`job-<nanoseconds>`) for the CLI and SQLite primary lookup, and persists MiniMax’s **`task_id` from the create response** in `jobs.minimax_task_id` for polling and provider correlation.
-
-For I2V, the CLI sends **`first_frame_image_webp_b64`** (Base64 of **lossy WebP** produced locally) over the Unix socket; the daemon stores bytes in **`jobs.first_frame_image_webp`**. The worker sets **`first_frame_image`** on the create JSON to **`data:image/webp;base64,...`**. If **`base_resp.status_code`** is **2013** (invalid input parameters), the worker **retries once** with **`data:image/png;base64,...`** derived from the stored WebP. **Create** API logs **redact** the data URL to a short placeholder.
-
-WebP **encoding** uses **`github.com/skrashevich/go-webp`** (pure Go); decoding uses `image.Decode` with JPEG/PNG/GIF imports plus WebP registration from that module.
-
-The CLI reads daemon replies with the same **32 MiB** per-line ceiling as the socket server: **`readLineCapped`** in `cmd/cli` reads byte-by-byte until newline (bounded memory); the daemon uses a **`bufio.Scanner`** buffer of the same size (`internal/socket`).
+- Client job id: `job-<nanoseconds>` in SQLite `jobs.task_id`
+- Provider id: `jobs.minimax_task_id`
+- H3 default model; routed by `VideoModel.UsesVideoV2()`
+- I2V: CLI WebP → DB `first_frame_image_webp` / `last_frame_image_webp` → worker data URLs
+- V2 success stores download URL in `jobs.file_id` for resume; v1 stores numeric file id
+- V1 create logs redact first-frame data URLs; V2 create logs redact data URLs in `content[]`

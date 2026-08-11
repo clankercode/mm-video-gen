@@ -36,6 +36,52 @@ Returns quota/usage information for all models.
 
 ## Video Generation
 
+MiniMax currently exposes two video APIs. This project supports both.
+
+### V2 — MiniMax-H3 (default)
+
+**Create**: `POST /v2/video_generation`  
+**Query**: `GET /v2/query/video_generation/{task_id}`
+
+Multimodal `content[]` input (text / image_url / video_url / audio_url).
+
+**Request (text-to-video)**:
+```json
+{
+  "model": "MiniMax-H3",
+  "content": [{"type": "text", "text": "..."}],
+  "duration": 5,
+  "resolution": "768P",
+  "ratio": "16:9"
+}
+```
+
+**Request (image-to-video first frame)**:
+```json
+{
+  "model": "MiniMax-H3",
+  "content": [
+    {"type": "text", "text": "..."},
+    {"type": "image_url", "image_url": {"url": "data:image/webp;base64,..."}, "role": "first_frame"}
+  ],
+  "duration": 5,
+  "resolution": "2K",
+  "ratio": "adaptive"
+}
+```
+
+**Create response**: `{ "task_id": "..." }`  
+**Query statuses**: `queued`, `running`, `succeeded`, `failed`, `cancelled`  
+On success, download from `task.content.url` (no separate file_id retrieve step).
+
+**Constraints (H3)**:
+- Duration: 4–15 seconds
+- Resolution: `768P`, `2K`
+- Ratio (t2v required, not adaptive): `21:9`, `16:9`, `4:3`, `1:1`, `3:4`, `9:16`
+- I2V ratio is always `adaptive`
+
+### V1 — Hailuo / T2V (legacy)
+
 ### POST /v1/video_generation
 
 Create a video generation task.
@@ -81,7 +127,7 @@ Query video task status.
 
 ### GET /v1/files/retrieve?file_id={file_id}
 
-Download a generated file (video, audio, image).
+Download a generated file (video, audio, image) — used by V1 video and async audio paths.
 
 ---
 

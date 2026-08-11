@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -499,5 +500,131 @@ func TestCreateTTS_QuotaExhaustedResponse(t *testing.T) {
 	}
 	if resp.BaseResp.StatusCode != 1002 {
 		t.Errorf("status code: got %d", resp.BaseResp.StatusCode)
+	}
+}
+
+func TestCreateVideoGenerationV2_Success(t *testing.T) {
+	var received CreateVideoV2Req
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/video_generation" {
+			t.Errorf("path: got %s", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		json.NewEncoder(w).Encode(CreateVideoV2Resp{TaskID: "h3-task-1"})
+	}))
+	defer server.Close()
+
+	client := NewClient("test-key")
+	client.BaseURL = server.URL
+	resp, err := client.CreateVideoGenerationV2(context.Background(), CreateVideoV2Req{
+		Model: ModelH3,
+		Content: []VideoContentItem{
+			{Type: ContentTypeText, Text: "a dancer on a drone"},
+		},
+		Resolution: "2K",
+		Duration:   5,
+		Ratio:      "16:9",
+	})
+	if err != nil {
+		t.Fatalf("create v2: %v", err)
+	}
+	if resp.TaskID != "h3-task-1" {
+		t.Errorf("task id: got %s", resp.TaskID)
+	}
+	if received.Model != ModelH3 {
+		t.Errorf("model: got %s", received.Model)
+	}
+	if len(received.Content) != 1 || received.Content[0].Text != "a dancer on a drone" {
+		t.Errorf("content: %+v", received.Content)
+	}
+	if received.Ratio != "16:9" || received.Duration != 5 || received.Resolution != "2K" {
+		t.Errorf("params: ratio=%s duration=%d res=%s", received.Ratio, received.Duration, received.Resolution)
+	}
+}
+
+func TestCreateVideoGenerationV2_HTTPError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"error": map[string]string{"message": "invalid ratio", "code": "invalid_request"},
+		})
+	}))
+	defer server.Close()
+
+	client := NewClient("test-key")
+	client.BaseURL = server.URL
+	_, err := client.CreateVideoGenerationV2(context.Background(), CreateVideoV2Req{
+		Model:      ModelH3,
+		Content:    []VideoContentItem{{Type: ContentTypeText, Text: "x"}},
+		Resolution: "2K",
+		Duration:   5,
+		Ratio:      "adaptive",
+	})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), "invalid ratio") {
+		t.Errorf("error should include message: %v", err)
+	}
+}
+
+func TestQueryVideoGenerationV2_Succeeded(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/query/video_generation/h3-task-1" {
+			t.Errorf("path: got %s", r.URL.Path)
+		}
+		json.NewEncoder(w).Encode(QueryVideoV2Resp{
+			Task: VideoV2Task{
+				ID:     "h3-task-1",
+				Model:  string(ModelH3),
+				Status: V2StatusSucceeded,
+				Content: &VideoV2TaskContent{
+					URL: "https://cdn.example.com/out.mp4",
+				},
+				Resolution: "2K",
+				Duration:   5,
+				Ratio:      "16:9",
+			},
+		})
+	}))
+	defer server.Close()
+
+	client := NewClient("test-key")
+	client.BaseURL = server.URL
+	resp, err := client.QueryVideoGenerationV2(context.Background(), "h3-task-1")
+	if err != nil {
+		t.Fatalf("query v2: %v", err)
+	}
+	if resp.Task.Status != V2StatusSucceeded {
+		t.Errorf("status: got %s", resp.Task.Status)
+	}
+	if resp.Task.Content == nil || resp.Task.Content.URL != "https://cdn.example.com/out.mp4" {
+		t.Errorf("content url: %+v", resp.Task.Content)
+	}
+}
+
+func TestVideoModel_H3Helpers(t *testing.T) {
+	if !ModelH3.UsesVideoV2() {
+		t.Error("H3 should use V2")
+	}
+	if ModelHailuo23Fast.UsesVideoV2() {
+		t.Error("Hailuo Fast should not use V2")
+	}
+	if !ModelH3.SupportsDuration(5) || !ModelH3.SupportsDuration(15) || ModelH3.SupportsDuration(3) {
+		t.Error("H3 duration range wrong")
+	}
+	if ModelH3.DefaultDuration() != 5 {
+		t.Errorf("default duration: %d", ModelH3.DefaultDuration())
+	}
+	if !ModelH3.SupportsResolution("2K") || !ModelH3.SupportsResolution("768P") {
+		t.Error("H3 resolution support wrong")
+	}
+	if ModelH3.DefaultRatio() != "16:9" {
+		t.Errorf("default ratio: %s", ModelH3.DefaultRatio())
+	}
+	if !ModelH3.SupportsRatio("9:16") || ModelH3.SupportsRatio("banana") {
+		t.Error("H3 ratio support wrong")
 	}
 }

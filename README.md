@@ -52,9 +52,10 @@ mm-video-gen defer-failed <job_id>
 ## CLI Commands
 
 ```
-mm-video-gen queue [--image path_or_URL] "prompt" ./output.mp4 [--model MODEL]
-  Create a video generation job. Default model: MiniMax-Hailuo-2.3-Fast.
-  Image formats: PNG, JPG, WebP (max 20 MiB).
+mm-video-gen queue-video [options] "prompt" ./output.mp4
+  Create a video generation job. Default model: MiniMax-H3.
+  Options: --model, --image, --last-image, --duration, --resolution, --ratio
+  Image formats: PNG, JPG, WebP.
 
 mm-video-gen dashboard
   Show queue status (pending/waiting for quota) and quota usage per model.
@@ -83,19 +84,20 @@ mm-video-gen logs
 
 ## Video Models
 
-| Model | Duration | Resolution | Speed |
-|-------|----------|-----------|-------|
-| `MiniMax-Hailuo-2.3-Fast` | 6s | 768P | Fast (default) |
-| `MiniMax-Hailuo-2.3` | 6s or 10s | 768P or 1080P | Standard |
-| `MiniMax-Hailuo-02` | 6s or 10s | 768P or 1080P | High quality |
+| Model | API | Duration | Resolution | Notes |
+|-------|-----|----------|------------|-------|
+| `MiniMax-H3` | v2 | 4–15s | 768P, 2K | **Default.** Multimodal content; ratio required for t2v |
+| `MiniMax-Hailuo-2.3-Fast` | v1 | 6s | 768P | Fast legacy |
+| `MiniMax-Hailuo-2.3` | v1 | 6s or 10s | 768P or 1080P | Standard legacy |
+| `MiniMax-Hailuo-02` | v1 | 6s or 10s | 768P or 1080P | High quality legacy |
 
-## Image-to-Video (`--image`)
+## Image-to-Video (`--image`, optional `--last-image` for H3)
 
 - CLI loads local path or HTTPS URL, decodes and normalizes to lossy WebP (quality 80)
-- Daemon stores WebP in SQLite; worker sends `data:image/webp;base64,...` to MiniMax
-- On format rejection (status 2013), retries once with PNG fallback
-- HTTP(S) downloads capped at 20 MiB before decode
-- Works with all video models
+- Daemon stores WebP in SQLite; worker sends data URLs to MiniMax
+- H3 uses V2 `content[]` with `role=first_frame` / `role=last_frame`
+- Hailuo v1 uses `first_frame_image`; on format rejection (status 2013), retries once with PNG
+- HTTP(S) downloads capped before decode
 
 ## Environment Variables
 

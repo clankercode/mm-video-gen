@@ -3,10 +3,11 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
-        "path/filepath"
+	"path/filepath"
 	"os/signal"
 	"syscall"
 	"time"
@@ -111,16 +112,18 @@ func handleEnqueue(database *db.DB, req map[string]interface{}) map[string]inter
 		return map[string]interface{}{"cmd": "error", "msg": "prompt is required"}
 	}
 
-        symlinkPath, _ := req["symlink_path"].(string)
-        if symlinkPath == "" {
-                return map[string]interface{}{"cmd": "error", "msg": "symlink_path is required"}
-        }
-        if !filepath.IsAbs(symlinkPath) {
-                return map[string]interface{}{"cmd": "error", "msg": "symlink_path must be absolute"}
-        }
+	symlinkPath, _ := req["symlink_path"].(string)
+	if symlinkPath == "" {
+		return map[string]interface{}{"cmd": "error", "msg": "symlink_path is required"}
+	}
+	if !filepath.IsAbs(symlinkPath) {
+		return map[string]interface{}{"cmd": "error", "msg": "symlink_path must be absolute"}
+	}
 
 	model, _ := req["model"].(string)
 	voiceID, _ := req["voice_id"].(string)
+	ratio, _ := req["ratio"].(string)
+	resolution, _ := req["resolution"].(string)
 
 	jobType, _ := req["job_type"].(string)
 	if jobType == "" {
@@ -130,7 +133,7 @@ func handleEnqueue(database *db.DB, req map[string]interface{}) map[string]inter
 	switch db.JobType(jobType) {
 	case db.JobTypeVideo:
 		if model == "" {
-			model = string(api.ModelHailuo23Fast)
+			model = string(api.ModelH3)
 		}
 	case db.JobTypeMusic:
 		if model != string(api.ModelMusic25) && model != string(api.ModelMusic26) && model != string(api.ModelMusicCover) {
@@ -151,14 +154,63 @@ func handleEnqueue(database *db.DB, req map[string]interface{}) map[string]inter
 		return map[string]interface{}{"cmd": "error", "msg": fmt.Sprintf("unsupported job_type: %s", jobType)}
 	}
 
+	duration := 0
+	switch v := req["duration"].(type) {
+	case float64:
+		duration = int(v)
+	case int:
+		duration = v
+	case int64:
+		duration = int(v)
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			duration = int(n)
+		}
+	}
+
+	vm := api.VideoModel(model)
+	if db.JobType(jobType) == db.JobTypeVideo {
+		if duration == 0 {
+			duration = vm.DefaultDuration()
+		}
+		if !vm.SupportsDuration(duration) {
+			return map[string]interface{}{"cmd": "error", "msg": fmt.Sprintf("duration %d not supported for model %s", duration, model)}
+		}
+		if resolution == "" {
+			resolution = vm.DefaultResolution()
+		}
+		if !vm.SupportsResolution(resolution) {
+			return map[string]interface{}{"cmd": "error", "msg": fmt.Sprintf("resolution %q not supported for model %s", resolution, model)}
+		}
+		if vm.UsesVideoV2() {
+			// ratio only meaningful for H3; i2v forces adaptive at submit time
+			if ratio == "" {
+				ratio = vm.DefaultRatio()
+			}
+			if !vm.SupportsRatio(ratio) {
+				return map[string]interface{}{"cmd": "error", "msg": fmt.Sprintf("ratio %q not supported for model %s", ratio, model)}
+			}
+		} else if ratio != "" {
+			return map[string]interface{}{"cmd": "error", "msg": fmt.Sprintf("ratio is only supported for MiniMax-H3, not %s", model)}
+		}
+	} else {
+		if duration == 0 {
+			duration = 6
+		}
+		if resolution == "" {
+			resolution = "768P"
+		}
+	}
+
 	job := &db.Job{
 		TaskID:      fmt.Sprintf("job-%d", time.Now().UnixNano()),
 		Prompt:      prompt,
 		Model:       model,
 		JobType:     db.JobType(jobType),
 		VoiceID:     voiceID,
-		Duration:    6,
-		Resolution:  "768P",
+		Duration:    duration,
+		Resolution:  resolution,
+		Ratio:       ratio,
 		SymlinkPath: symlinkPath,
 		Status:      db.StatusPending,
 	}
@@ -172,6 +224,19 @@ func handleEnqueue(database *db.DB, req map[string]interface{}) map[string]inter
 			return map[string]interface{}{"cmd": "error", "msg": fmt.Sprintf("first frame image exceeds %d bytes", images.MaxMiniMaxImageBytes)}
 		}
 		job.FirstFrameWebp = raw
+	}
+	if s, ok := req["last_frame_image_webp_b64"].(string); ok && s != "" {
+		if !vm.UsesVideoV2() && db.JobType(jobType) == db.JobTypeVideo {
+			return map[string]interface{}{"cmd": "error", "msg": "last-frame image requires MiniMax-H3"}
+		}
+		raw, err := base64.StdEncoding.DecodeString(s)
+		if err != nil {
+			return map[string]interface{}{"cmd": "error", "msg": fmt.Sprintf("last_frame_image_webp_b64: %v", err)}
+		}
+		if len(raw) > images.MaxMiniMaxImageBytes {
+			return map[string]interface{}{"cmd": "error", "msg": fmt.Sprintf("last frame image exceeds %d bytes", images.MaxMiniMaxImageBytes)}
+		}
+		job.LastFrameWebp = raw
 	}
 
 	if err := database.InsertJob(job); err != nil {
@@ -342,7 +407,7 @@ func handleDashboard(database *db.DB, req map[string]interface{}) map[string]int
 	now := time.Now()
 	period := quota.PeriodKey(now)
 
-	models := []string{string(api.ModelHailuo23), string(api.ModelHailuo23Fast), "music-2.6", "speech-2.8-hd", "image-01"}
+	models := []string{string(api.ModelH3), string(api.ModelHailuo23), string(api.ModelHailuo23Fast), "music-2.6", "speech-2.8-hd", "image-01"}
 	quotaUsage := make(map[string]int)
 	for _, m := range models {
 		count, _ := database.GetSubmissionCount(m, period)

@@ -78,7 +78,7 @@ func printUsage() {
 	fmt.Fprintf(os.Stderr, `mm-video-gen — MiniMax video generation queue manager
 
 Usage:
-  mm-video-gen queue-video [--image path_or_URL] "prompt" ./output.mp4
+  mm-video-gen queue-video [options] "prompt" ./output.mp4
   mm-video-gen queue-image "prompt" ./output.png
   mm-video-gen queue-music "prompt" ./output.mp3
   mm-video-gen queue-tts [--voice VOICE] "text" ./output.mp3
@@ -90,6 +90,14 @@ Usage:
   mm-video-gen defer-failed {job_id}   (failed → waiting_for_quota; clears provider ids for retry)
   mm-video-gen daemon start|stop|restart|status
   mm-video-gen logs
+
+Video options:
+  --model MODEL          Default: MiniMax-H3 (also: MiniMax-Hailuo-2.3-Fast, MiniMax-Hailuo-2.3, ...)
+  --image path_or_URL    First-frame image (I2V)
+  --last-image path_or_URL  Last-frame image (H3 first+last frame)
+  --duration SECONDS     H3: 4-15 (default 5). Hailuo-2.3-Fast: 6. Hailuo-2.3: 6|10
+  --resolution RES       H3: 768P|2K (default 768P). Hailuo: 768P
+  --ratio RATIO          H3 t2v required: 16:9|9:16|1:1|4:3|3:4|21:9 (default 16:9). I2V uses adaptive.
 
 Environment:
   MINIMAX_API_KEY        MiniMax API key (also written to ~/.config/mm-video-gen/environment for systemd)
@@ -184,36 +192,64 @@ func quoteForSystemdEnv(s string) string {
 	return b.String()
 }
 
-func parseQueueArgs(args []string) (prompt, symlinkPath, imageRef, model, voice string, err error) {
+func parseQueueArgs(args []string) (prompt, symlinkPath, imageRef, lastImageRef, model, voice, resolution, ratio string, duration int, err error) {
 	var pos []string
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--voice":
 			if i+1 >= len(args) {
-				return "", "", "", "", "", fmt.Errorf("--voice needs a value")
+				return "", "", "", "", "", "", "", "", 0, fmt.Errorf("--voice needs a value")
 			}
 			voice = args[i+1]
 			i++
 		case "--model":
 			if i+1 >= len(args) {
-				return "", "", "", "", "", fmt.Errorf("--model needs a value")
+				return "", "", "", "", "", "", "", "", 0, fmt.Errorf("--model needs a value")
 			}
 			model = args[i+1]
 			i++
 		case "--image":
 			if i+1 >= len(args) {
-				return "", "", "", "", "", fmt.Errorf("--image needs a path or URL")
+				return "", "", "", "", "", "", "", "", 0, fmt.Errorf("--image needs a path or URL")
 			}
 			imageRef = args[i+1]
+			i++
+		case "--last-image":
+			if i+1 >= len(args) {
+				return "", "", "", "", "", "", "", "", 0, fmt.Errorf("--last-image needs a path or URL")
+			}
+			lastImageRef = args[i+1]
+			i++
+		case "--duration":
+			if i+1 >= len(args) {
+				return "", "", "", "", "", "", "", "", 0, fmt.Errorf("--duration needs a value")
+			}
+			var n int
+			if _, scanErr := fmt.Sscanf(args[i+1], "%d", &n); scanErr != nil || n <= 0 {
+				return "", "", "", "", "", "", "", "", 0, fmt.Errorf("--duration must be a positive integer")
+			}
+			duration = n
+			i++
+		case "--resolution":
+			if i+1 >= len(args) {
+				return "", "", "", "", "", "", "", "", 0, fmt.Errorf("--resolution needs a value")
+			}
+			resolution = args[i+1]
+			i++
+		case "--ratio":
+			if i+1 >= len(args) {
+				return "", "", "", "", "", "", "", "", 0, fmt.Errorf("--ratio needs a value")
+			}
+			ratio = args[i+1]
 			i++
 		default:
 			pos = append(pos, args[i])
 		}
 	}
 	if len(pos) < 2 {
-		return "", "", "", "", "", fmt.Errorf("usage: mm-video-gen queue [--image path_or_URL] \"prompt\" ./output.mp4 [--model MODEL]")
+		return "", "", "", "", "", "", "", "", 0, fmt.Errorf(`usage: mm-video-gen queue-video [options] "prompt" ./output.mp4`)
 	}
-	return pos[0], pos[1], imageRef, model, voice, nil
+	return pos[0], pos[1], imageRef, lastImageRef, model, voice, resolution, ratio, duration, nil
 }
 
 func loadImageWebP(ref string) ([]byte, error) {
@@ -245,31 +281,40 @@ func loadImageWebP(ref string) ([]byte, error) {
 }
 
 func doQueue(args []string, socketPath string, defaultJobType string) {
-	prompt, symlinkPath, imageRef, model, voice, err := parseQueueArgs(args)
+	prompt, symlinkPath, imageRef, lastImageRef, model, voice, resolution, ratio, duration, err := parseQueueArgs(args)
 	if err != nil {
 		log.Fatal(err)
 	}
 
 	if model == "" && defaultJobType == "video" {
-		model = "MiniMax-Hailuo-2.3-Fast"
+		model = "MiniMax-H3"
 	}
 
-        if !filepath.IsAbs(symlinkPath) {
-                absPath, err := filepath.Abs(symlinkPath)
-                if err != nil {
-                        log.Fatalf("resolve absolute path: %v", err)
-                }
-                symlinkPath = absPath
-        }
-        symlinkPath = filepath.Clean(symlinkPath)
+	if !filepath.IsAbs(symlinkPath) {
+		absPath, err := filepath.Abs(symlinkPath)
+		if err != nil {
+			log.Fatalf("resolve absolute path: %v", err)
+		}
+		symlinkPath = absPath
+	}
+	symlinkPath = filepath.Clean(symlinkPath)
 
 	req := map[string]interface{}{
 		"cmd":          "enqueue",
 		"prompt":       prompt,
 		"symlink_path": symlinkPath,
-                "job_type":     defaultJobType,
+		"job_type":     defaultJobType,
 		"model":        model,
-                "voice_id":     voice,
+		"voice_id":     voice,
+	}
+	if resolution != "" {
+		req["resolution"] = resolution
+	}
+	if ratio != "" {
+		req["ratio"] = ratio
+	}
+	if duration > 0 {
+		req["duration"] = duration
 	}
 
 	if imageRef != "" {
@@ -278,6 +323,13 @@ func doQueue(args []string, socketPath string, defaultJobType string) {
 			log.Fatalf("image: %v", err)
 		}
 		req["first_frame_image_webp_b64"] = base64.StdEncoding.EncodeToString(webpBytes)
+	}
+	if lastImageRef != "" {
+		webpBytes, err := loadImageWebP(lastImageRef)
+		if err != nil {
+			log.Fatalf("last-image: %v", err)
+		}
+		req["last_frame_image_webp_b64"] = base64.StdEncoding.EncodeToString(webpBytes)
 	}
 
 	resp := send(socketPath, req)
